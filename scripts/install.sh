@@ -415,7 +415,8 @@ prepare() {
     include_env_vars "${ENV_FILE}"
     declare_global_vars
 
-    progress_banner "./assets/logo-blocks.txt" ".dotfiles Installer" "Install Mac software for the first time"
+    progress_banner "./assets/logo-blocks.txt" ".dotfiles Installer" "Install Mac software for the first time" \
+        "./assets/logo-animation.txt"
 
     # A no ends the run here: main stays the plain sequence of its steps.
     confirm_install || {

@@ -8,6 +8,7 @@ setup() {
     ln -s "${BATS_TEST_DIRNAME}/../scripts/common.sh" "${TEST_DIR}/common.sh"
     ln -s "${BATS_TEST_DIRNAME}/../scripts/logger.sh" "${TEST_DIR}/logger.sh"
     ln -s "${BATS_TEST_DIRNAME}/../scripts/progress.sh" "${TEST_DIR}/progress.sh"
+    ln -s "${BATS_TEST_DIRNAME}/../scripts/animation" "${TEST_DIR}/animation"
 
     # Mocks first on PATH, so fake brew/git/stow win over real ones.
     PATH="${BATS_TEST_DIRNAME}/mocks:${PATH}"
@@ -718,6 +719,19 @@ run_ssh_installer() {
     # A missing logo would make the pattern below match anything.
     [ -s assets/logo-blocks.txt ]
     [[ "${output}" == *"$(sed 's/^/  /' assets/logo-blocks.txt)"* ]]
+}
+
+@test "prepare: hands the banner the logo and the map of its pieces" {
+    DRY_RUN="false"
+    touch "${TEST_DIR}/.envrc"
+    cd "${BATS_TEST_DIRNAME}/.."
+    # Stands in for the banner: notes the two files when both are there. Without the map the logo
+    # would still be shown, but nothing of it would fall.
+    progress_banner() { [[ ! -s "${1}" || ! -s "${4:-}" ]] || echo "banner: ${1} ${4}"; }
+
+    run prepare -e "${TEST_DIR}/.envrc" -n
+    [ "${status}" -eq 0 ]
+    [[ "${output}" == *"banner: ./assets/logo-blocks.txt ./assets/logo-animation.txt"* ]]
 }
 
 @test "prepare: with -f style typo still uses default ENV_FILE" {

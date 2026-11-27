@@ -373,7 +373,13 @@
   },
   "spinnerTipsEnabled": true,
   "modelSettings": {
-    "opus": {}
+    "opus": {},
+    "claude-fable-5-2": {
+      "effortLevel": "max"
+    },
+    "claude-opus-5-5": {
+      "effortLevel": "max"
+    }
   },
   "pluginConfigs": {
     "ponytail@ponytail": {

@@ -366,3 +366,114 @@ flowchart TD
 | `LOG_COMMAND_PATTERN` | that text, which is a command line: the tokens, plus command words and flags |
 | `RGB_<palette>_<role>` | palettes; `default` holds every role, a scheme (`LOG_PALETTE`) overrides the roles it names |
 | `LOG_SGR_*` | the compiled styles, empty when colors are off |
+
+## Animation: the banner logo
+
+`scripts/animation/` plays the logo of the installer's banner like a game of falling blocks. A
+scene file (`assets/logo-animation.txt`) cuts the art (`assets/logo-blocks.txt`) into pieces: each
+piece shows up at its start time, makes its moves at the top, one or several in a frame, may start
+bigger and shrink as it comes down, falls faster and faster, may bounce and roll along the floor,
+and rests. The framework needs nothing from the scripts around it: `scripts/progress.sh` is its
+client and hands it the colors, and the trail of the progress line falls and bounces by the same
+physics. Run on its own, `animation.sh` plays a scene without colors.
+
+```mermaid
+flowchart LR
+    subgraph client["scripts/progress.sh, the client"]
+        styles["progress_set_styles<br/>colors from log_style"]
+        banner["progress_banner"]
+        line["progress_loop, progress_path<br/>the trail of the progress line"]
+    end
+
+    subgraph framework["scripts/animation/, sourced by animation.sh"]
+        scene["scene.sh<br/>animation_load, animation_parse"]
+        timeline["timeline.sh<br/>paths, fall, bounces, rolls, scale, poses, pace"]
+        sprite["sprite.sh<br/>turns, half rows, scale"]
+        render["render.sh<br/>frames, fade, synchronized output"]
+        clock["clock.sh<br/>animation_play, animation_wait"]
+    end
+
+    files[("logo-blocks.txt<br/>logo-animation.txt")] --> scene
+    banner --> scene
+    banner --> clock
+    line -- "animation_fall, animation_bounce" --> timeline
+    styles -- "ANIMATION_COLORS, styles, reset" --> render
+    scene --> timeline
+    timeline --> sprite
+    clock --> render
+    render -- "frames on stderr" --> terminal[["terminal"]]
+```
+
+Each piece has the frame it starts from, the frame it rests from, and a pose for every frame it is
+in the air: its eighth turns, the columns beside its place and the half rows above it. A frame
+writes what rests as text and sets the pieces in the air over it, each at its column.
+
+### ADR: a framework of five modules, built for the logo
+
+Context. The user asked
+for gravity, a bounce and a start time per piece, a scene file written in icons, and to treat it
+as a framework that other scripts could use, also outside this repository.
+
+Decision. A directory of modules with one entry point and no dependency on the logger: a client
+passes the styles. Built only for what the logo needs. Heights are counted in half rows, as the
+block characters give two steps per cell, with integer physics: speed grows by a constant each
+frame, and a bounce is the fall played backwards. Each step of the move kept the banner byte for
+byte the same until a step was meant to change it.
+
+Alternatives considered:
+
+| Option | Why not |
+|---|---|
+| Frames rendered once into a file and played back | colors and palette fixed in the file, and a build step to keep it current |
+| awk for the math | a second language; the awk of macOS may count bytes instead of characters |
+| A framebuffer of squares, to join the halves of two pieces in one cell | 1.7 ms a frame on Bash 3.2 before colors; in a valid scene two pieces never share a cell |
+
+Consequences. Start times are explicit, and nothing spaces the pieces on its own: `make test`
+plays every frame and fails when a piece hides another one or leaves the canvas. A piece with a
+shade (`░`) or with letters cannot be split in halves and moves in whole rows. Each frame sits
+between the marks of synchronized output (`ESC[?2026h` and `ESC[?2026l`), so a terminal that knows
+them shows only complete frames; any other ignores them. Bash 3.2 has no fractions in `read -t`
+and no clock, so a frame waits with `sleep`.
+
+### ADR: several moves in one frame, in brackets and as diagonals
+
+Context. A piece faded in and shrank while it moved and fell, but each move, a column, a row or a
+quarter turn, took a frame of its own, and the fall was straight down. The user asked for the upper
+part of the t to slide down a hill: to fade in, shrink, turn and move sideways and down all at once.
+
+Decision. Moves in brackets happen in the same frame, `[↙⟲]`, and a number repeats a bracket.
+`↖ ↗ ↘ ↙` are a column and a row in one frame. The parser hands such a frame on in parentheses,
+`(<vll)`, and the path takes a pose for each frame, not for each step: a pose already holds the
+turns, the columns and the half rows. A piece that starts bigger shrinks with its height in its
+moves as in its fall, so a slide shrinks it too.
+
+Alternatives considered:
+
+| Option | Why not |
+|---|---|
+| A mark that spreads the moves after it over the fall, with gravity | one icon, but the frames of the slide follow from the fall, not from the scene file |
+| Diagonal arrows alone | a piece could not turn while it slides |
+| A pose per frame written as numbers | not the icons the scene file is written in |
+
+Consequences. A slide goes a cell a frame, without gravity, and ends where the moves lead: in its
+place when they go down all its rows. The scene played byte for byte the same before the t used it:
+no piece that starts bigger moved up or down.
+
+### Code layout
+
+The modules hold only functions, as `install.sh` does: the constants and the state of each one
+are set by its init function, which `animation_setup` calls. Each long function is a short list of
+steps, as `install.sh`'s `install()` is. The steps share the lists of the function that calls them,
+as Bash lets a function see the locals of its caller. The steps of a frame stay few: a call for
+each piece in the air, none for each run, so a frame costs as much as before the split.
+
+| File | Role |
+|---|---|
+| `scripts/animation/animation.sh` | entry point: `animation_setup` (the modules and their init functions), `animation_define` (shared constants, the styles a client sets), `animation_main` when run |
+| `scripts/animation/scene.sh` | `animation_load` (read art and scene, name the pieces, cut the runs, schedule), `animation_parse` (effects, landings, moves) |
+| `scripts/animation/sprite.sh` | `animation_sprite` (squares, bounds, grid, cells): a piece turned, half a row lower, scaled; `animation_scaled` for a frame |
+| `scripts/animation/timeline.sh` | `animation_path` (back-track, moves, drop), `animation_land` (bounces and rolls), `animation_fall`, `animation_bounce`, `animation_scale`, `animation_pose`, `animation_pace` |
+| `scripts/animation/render.sh` | `animation_frame` (what rests, the pieces in the air), `animation_draw`, `animation_dim`, `animation_set_fades` |
+| `scripts/animation/clock.sh` | `animation_play` (the pieces, then two flickers), `animation_wait` |
+| `assets/logo-animation.txt` | the logo's scene: the map, then a line of icons per piece |
+| `tests/animation.bats`, `tests/progress.bats` | the framework, and the banner and the progress line that use it |

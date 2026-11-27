@@ -1,6 +1,10 @@
 [submodule "wallpapers"]
 	path = wallpapers
 	url = git@github.com:architeacher/wallpapers.git
+	branch = main
+	update = rebase
 [submodule "private"]
 	path = private
 	url = git@github.com:architeacher/private.git
+	branch = main
+	update = rebase
