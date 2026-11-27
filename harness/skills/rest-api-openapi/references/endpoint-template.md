@@ -67,6 +67,8 @@ Replace `widget`/`Widget`/`widgets` with the resource noun. Keep the structure, 
           $ref: "schemas/common/responses/errors/server-error.yaml"
         "503":
           $ref: "schemas/common/responses/errors/service-unavailable.yaml"
+        "504":
+          $ref: "schemas/common/responses/errors/gateway-timeout.yaml"
 
     get:
       summary: List all widgets
@@ -105,6 +107,8 @@ Replace `widget`/`Widget`/`widgets` with the resource noun. Keep the structure, 
           $ref: "schemas/common/responses/errors/server-error.yaml"
         "503":
           $ref: "schemas/common/responses/errors/service-unavailable.yaml"
+        "504":
+          $ref: "schemas/common/responses/errors/gateway-timeout.yaml"
 
     head:
       summary: Get widgets collection metadata
@@ -140,6 +144,8 @@ Replace `widget`/`Widget`/`widgets` with the resource noun. Keep the structure, 
           $ref: "schemas/common/responses/errors/server-error.yaml"
         "503":
           $ref: "schemas/common/responses/errors/service-unavailable.yaml"
+        "504":
+          $ref: "schemas/common/responses/errors/gateway-timeout.yaml"
 
     options:
       summary: Get allowed methods for widgets collection
@@ -200,6 +206,8 @@ Replace `widget`/`Widget`/`widgets` with the resource noun. Keep the structure, 
           $ref: "schemas/common/responses/errors/server-error.yaml"
         "503":
           $ref: "schemas/common/responses/errors/service-unavailable.yaml"
+        "504":
+          $ref: "schemas/common/responses/errors/gateway-timeout.yaml"
 
     put:
       summary: Fully update a widget
@@ -246,6 +254,8 @@ Replace `widget`/`Widget`/`widgets` with the resource noun. Keep the structure, 
           $ref: "schemas/common/responses/errors/server-error.yaml"
         "503":
           $ref: "schemas/common/responses/errors/service-unavailable.yaml"
+        "504":
+          $ref: "schemas/common/responses/errors/gateway-timeout.yaml"
         # Resources with concurrent writers: set IfMatchHeader required: true on this op and add
         # "428": { $ref: "schemas/common/responses/errors/precondition-required.yaml" }
 
@@ -293,6 +303,8 @@ Replace `widget`/`Widget`/`widgets` with the resource noun. Keep the structure, 
           $ref: "schemas/common/responses/errors/server-error.yaml"
         "503":
           $ref: "schemas/common/responses/errors/service-unavailable.yaml"
+        "504":
+          $ref: "schemas/common/responses/errors/gateway-timeout.yaml"
         # Same opt-in as put: required IfMatchHeader plus "428".
 
     delete:
@@ -328,6 +340,8 @@ Replace `widget`/`Widget`/`widgets` with the resource noun. Keep the structure, 
           $ref: "schemas/common/responses/errors/server-error.yaml"
         "503":
           $ref: "schemas/common/responses/errors/service-unavailable.yaml"
+        "504":
+          $ref: "schemas/common/responses/errors/gateway-timeout.yaml"
 
     head:
       summary: Get widget metadata
@@ -358,6 +372,8 @@ Replace `widget`/`Widget`/`widgets` with the resource noun. Keep the structure, 
           $ref: "schemas/common/responses/errors/server-error.yaml"
         "503":
           $ref: "schemas/common/responses/errors/service-unavailable.yaml"
+        "504":
+          $ref: "schemas/common/responses/errors/gateway-timeout.yaml"
 
     options:
       summary: Get allowed methods for widget resource

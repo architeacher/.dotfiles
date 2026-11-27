@@ -118,6 +118,7 @@ changed the fields and the `RateLimit-Policy` syntax. Migrate only when the RFC 
 | `415 Unsupported Media Type` | + `Accept-Patch` (PATCH only) |
 | `429 Too Many Requests` | + `Retry-After` + RATE |
 | `503 Service Unavailable` | + `Retry-After` (also on probe 503s, which keep their entity bodies) |
+| `504 Gateway Timeout` | generic set only; no `Retry-After`, the server cannot know when the upstream answers |
 | Admin success responses | none declared (internal port); admin errors use the shared problem files above |
 
 Every response the browser may read carries the CORS set when the request had `Origin`. Only the OPTIONS files declare it; for every other response it is stated once in `info.description`.

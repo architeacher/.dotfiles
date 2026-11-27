@@ -34,6 +34,7 @@ The POST and PUT/PATCH rows are enforced by `rule/post-declares-create-outcomes`
 | 429 | x | x | x | | x | x | x | x | x | `.../errors/rate-limit.yaml` |
 | 500 | x | x | x | | x | x | x | x | x | `.../errors/server-error.yaml` |
 | 503 | x | x | x | | x | x | x | x | x | `.../errors/service-unavailable.yaml` |
+| 504 | x | x | x | | x | x | x | x | x | `.../errors/gateway-timeout.yaml` |
 
 Not in the matrix on purpose:
 - `405` applies to methods the path does not define, which OpenAPI cannot list. It is documented once in `info.description` with its mandatory `Allow` header; the server emits it. Same for `414` and `431`.
@@ -68,6 +69,7 @@ violation codes come from the closed vocabulary in [errors.md](errors.md).
 | 429 | Rate limit exceeded | `rate-limit-exceeded`; `Retry-After`, `RateLimit-*` |
 | 500 | Unexpected failure: a defect, never a dependency outage | `internal-error`; generic `detail`, never internals |
 | 503 | Dependency down, overload, or maintenance; signing keys unavailable or policy in reject-all mode; a probe that reports down | `service-unavailable` / `signature-service-unavailable`, or the probe entity (`Liveness`/`Readiness`/`Health`) with `status: down`; `Retry-After` always. Clients retry `503`, not `500` |
+| 504 | An upstream call ran past its deadline, so the outcome is unknown. A dependency that refuses or is down is `503` | `gateway-timeout`; generic `detail`; no `Retry-After`, the server cannot know when the upstream answers. Clients retry with backoff, a `POST` with the same `Idempotency-Key`; a retried `PUT`, `PATCH` or `DELETE` answers `412` or `404` when the first attempt landed |
 
 ## Idempotency outcomes (POST)
 

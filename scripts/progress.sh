@@ -1,84 +1,201 @@
 #!/usr/bin/env bash
 
-# Terminal animation for long scripts: a banner with a logo whose rows drop into place, a yes or no
-# question, and a progress line pinned to the bottom row while a step runs. The step's own output is
-# never captured or changed: it scrolls above the line.
+# Terminal animation for long scripts: a banner with a logo that is built from falling pieces, a yes
+# or no question, and a progress line pinned to the bottom row while a step runs. The step's own
+# output is never captured or changed: it scrolls above the line.
 # Needs scripts/logger.sh (palette, LOG_ESCAPE). Everything is written to stderr, like the log lines.
 
+# The banner logo is played by the animation framework, with the styles of this module.
+# shellcheck source=scripts/animation/animation.sh
+. "$(dirname "${BASH_SOURCE[0]}")/animation/animation.sh"
+
 readonly PROGRESS_BAR_WIDTH=28
-readonly PROGRESS_TRAIL=8
+readonly PROGRESS_TRAIL=4
+# Cells the trail bounces off the end of the done part, see progress_rebound.
+readonly PROGRESS_REBOUND=3
 readonly PROGRESS_INTERVAL=0.08
 # Below this width the line would wrap on the reserved row.
 readonly PROGRESS_MIN_COLUMNS=60
 # The line takes the bottom row, the step needs a row above it.
 readonly PROGRESS_MIN_ROWS=2
 readonly PROGRESS_INDENT="  "
+# In place of the indent in front of the selected choice of a question.
+readonly PROGRESS_POINTER="❯ "
 readonly PROGRESS_FULL="█"
 readonly PROGRESS_EMPTY="░"
-# The bar the pieces of the banner logo land on.
-readonly PROGRESS_UPPER="▀"
+ANIMATION_INDENT="${PROGRESS_INDENT}"
 
 # Arrays are assigned first, then made readonly, see scripts/logger.sh.
 PROGRESS_SPINNER=("⠋" "⠙" "⠹" "⠸" "⠼" "⠴" "⠦" "⠧" "⠇" "⠏")
 readonly PROGRESS_SPINNER
 
-# Palette roles of the trail, from its head to its tail. Also the row colors of the banner logo
-# while it falls, from its top to its bottom.
+# In front of a question while it waits for its answer, a shape each frame: the star grows to its
+# full shape and back in 2 s, slower at both ends, as on the working line of Claude Code.
+PROGRESS_STAR=("·" "·" "·" "✢" "✳" "✶" "✶" "✻" "✽" "✽" "✽" "✽" "✽" "✻" "✶" "✶" "✳" "✢" "·" "·")
+readonly PROGRESS_STAR
+# Seconds between two frames of a question: the clock of the working line of Claude Code while it
+# answers. As there, the star grows and shrinks in 2 s, and the glow takes 200 ms a letter.
+readonly PROGRESS_ASK_INTERVAL=0.1
+# Letters on each side of its head the glow of a question can light, see progress_glow.
+readonly PROGRESS_GLOW_REACH=3
+# Frames the head of the glow stays on a letter.
+readonly PROGRESS_GLOW_PACE=2
+# Runs of the glow over a question, from its last letter to its first, before the whole of it glows.
+readonly PROGRESS_GLOW_RUNS=2
+# Times the whole question glows after the runs, see PROGRESS_PULSE.
+readonly PROGRESS_GLOW_PULSES=3
+# Frames the question rests after it glows, before the glow runs again.
+readonly PROGRESS_GLOW_REST=4
+# The full light of the glow: the color of a question this share of the way to the text color, in
+# percent. As on the working line of Claude Code, it is a paler shade of the color, not white.
+readonly PROGRESS_GLOW_SHINE=40
+# A glow of the whole question, its light each frame in percent: to the full light and back in 2 s,
+# as the working line of Claude Code flashes while a tool runs (a raised cosine, in eighths).
+PROGRESS_PULSE=(0 0 12 25 37 50 62 75 87 100 100 100 87 75 62 50 37 25 12 0)
+readonly PROGRESS_PULSE
+# Rows of a question: the question, a blank one, the two choices, and the one of the cursor.
+readonly PROGRESS_ASK_ROWS=5
+# Columns of the widest line besides its text: the mark, the key and the note of the default
+# choice, and one to spare.
+readonly PROGRESS_ASK_MARGIN=18
+
+# Palette roles of the trail, from its head to its tail. Also the colors of the pieces of the banner
+# logo, one after the other in the order they fall.
 PROGRESS_THEME_TRAIL=(yellow pink blue cyan)
 readonly PROGRESS_THEME_TRAIL
 readonly PROGRESS_THEME_SPINNER="cyan"
 readonly PROGRESS_THEME_EMPTY="muted"
-# The logo once it is in place, and the part of the bar that is done. In bold: the headline of the
-# banner and a question.
+# What the logo flickers to once it is in place, and the part of the bar that is done. In bold: a
+# question.
 readonly PROGRESS_THEME_TEXT="text"
-# A question: the key of a choice, and the label of the yes choice.
+# The headline of the banner, in bold: no role of the palette, but the terminal's own bright yellow,
+# SGR 93, the color of the tagline under specify's banner (Rich's bright_yellow).
+readonly PROGRESS_ANSI_HEADLINE=93
+# Colors of the rows that the palettes of the logger do not have, read by log_style as roles of its
+# default palette: Claude Code's lavender, the color of its pointer and selection, and white.
+# The entries are read through indirect expansion in log_style.
+# shellcheck disable=SC2034
+{
+    RGB_default_periwinkle="177;185;249"
+    RGB_default_white="255;255;255"
+}
+# The rows of the banner logo once it is in place, from the top, a role for each row that is not
+# blank, as specify colors its banner a color for each line: white, the orange of the logo, the pink,
+# blue and cyan of its pieces, Claude Code's lavender, and white for the shadow under it.
+PROGRESS_THEME_ROWS=(white yellow pink blue cyan periwinkle white)
+readonly PROGRESS_THEME_ROWS
+# A question: the pointer and the key of a choice, and the label of the selected choice.
 readonly PROGRESS_THEME_KEY="cyan"
-readonly PROGRESS_THEME_YES="green"
+readonly PROGRESS_THEME_SELECTED="green"
+# A question while it waits for its answer, and the star in front of it: the orange of the first
+# piece of the logo, not in bold, as on the working line of Claude Code. The glow that runs over it
+# lights a letter towards a paler shade of it, see PROGRESS_GLOW_SHINE.
+readonly PROGRESS_THEME_ASK="yellow"
 
-# Seconds between two frames of the banner logo while a piece falls a row.
-PROGRESS_LOGO_DELAY=0.04
-# Seconds a frame of the banner logo stays while the bar, and then the complete logo, flicker between
-# their colors and the text color.
-PROGRESS_LOGO_BLINK=0.12
-# How often the bar, and then the logo, turn to the text color while they flicker.
-readonly PROGRESS_LOGO_FLICKERS=2
 # Seconds the line of a finished step stays on screen.
 PROGRESS_HOLD=0.6
-
-# The banner logo, set by progress_logo_load: its rows, the length of the longest one, a bar of that
-# length, and its pieces. A piece is a run of columns between blank ones, a letter in a wordmark:
-# the column it starts at and its length.
-PROGRESS_LOGO=()
-PROGRESS_LOGO_WIDTH=0
-PROGRESS_LOGO_BAR=""
-PROGRESS_LOGO_STARTS=()
-PROGRESS_LOGO_LENGTHS=()
+# The largest size the banner plays its logo at, on a terminal with room for it: 1 for its own size,
+# 2 for twice its size with specify's shadow at the end, see progress_banner_scale.
+PROGRESS_BANNER_SCALE=2
 
 # Styles of the active palette, compiled by progress_set_styles. All are empty when colors are off.
 PROGRESS_SGR_TRAIL=()
+PROGRESS_SGR_ROWS=()
 PROGRESS_SGR_SPINNER=""
 PROGRESS_SGR_EMPTY=""
 PROGRESS_SGR_TEXT=""
 PROGRESS_SGR_TITLE=""
+PROGRESS_SGR_HEADLINE=""
 PROGRESS_SGR_KEY=""
-PROGRESS_SGR_YES=""
+PROGRESS_SGR_SELECTED=""
+# A letter of a question for each distance from the head of the glow, from PROGRESS_GLOW_REACH
+# letters behind it to as many ahead of it, then a letter out of its reach.
+PROGRESS_SGR_GLOW=()
+# The whole question for each frame of a glow of it, see PROGRESS_PULSE.
+PROGRESS_SGR_PULSE=()
 
+# The loop that animates a question, see progress_ask_start.
+_progress_ask_pid=""
 _progress_pid=""
 _progress_row=""
 _progress_label=""
-# The frame the next line starts at: the place of the trail of the line before it. So the trail goes
-# on over the steps, and a step that returns at once does not throw it back to the left edge.
-_progress_step=0
+# The trail as the line before left it, see progress_loop. So it goes on over the steps, and a new
+# step does not restart its bounce.
+_progress_trail=0
 # Steps announced by progress_steps, and how many of them are done.
 _progress_total=0
 _progress_done=0
 
+# usage: progress_glow <distance>  (REPLY: how much of the light that letter gets, in percent)
+# The shape of the glow that runs over a question. The distance is counted in letters from the head
+# of the glow: 0 is the head, 1 the letter it reaches next, -1 the one it just left, up to
+# PROGRESS_GLOW_REACH each way. With 0 a letter keeps the color of the question, with 100 it gets the
+# full light, see PROGRESS_GLOW_SHINE.
+progress_glow() {
+    local distance="${1}"
+
+    # As on the working line of Claude Code: the head and a letter on each side, all at full light.
+    REPLY=0
+    (( ${distance#-} > 1 )) || REPLY=100
+}
+
+# usage: progress_mix <style> <light> <percent>  (REPLY: the style, its color nearer to the light's)
+# The color goes that share of the way to the one of the light: with 0 it stays, with 100 it is the
+# light's. Both are styles of log_style, so both in truecolor (38;2;R;G;B) or both in 256 colors
+# (38;5;N), where each step of the color cube is mixed. The attribute of the style stays. Without
+# colors both are empty, and so is the result.
+progress_mix() {
+    local percent="${3}" \
+          depth="38;2;" \
+          channels=() \
+          color \
+          cube \
+          red \
+          green \
+          blue \
+          index
+
+    REPLY=""
+    [[ -n "${1}" ]] || return 0
+    [[ "${1}" == *"${depth}"* ]] || depth="38;5;"
+
+    # The three channels of the style, then the ones of the light.
+    for color in "${1}" "${2}"; do
+        color="${color##*"${depth}"}"
+        color="${color%m}"
+
+        if [[ "${depth}" == "38;5;" ]]; then
+            # The steps of the cube, from 0 to 5 each.
+            cube=$(( color - 16 ))
+            color="$(( cube / 36 ));$(( cube / 6 % 6 ));$(( cube % 6 ))"
+        fi
+
+        IFS=';' read -r red green blue <<< "${color}"
+        channels+=("${red}" "${green}" "${blue}")
+    done
+
+    for (( index = 0; index < 3; index++ )); do
+        channels[index]=$(( channels[index] + (channels[index + 3] - channels[index]) * percent / 100 ))
+    done
+
+    color="${channels[0]};${channels[1]};${channels[2]}"
+    [[ "${depth}" != "38;5;" ]] || color="$(( 16 + 36 * channels[0] + 6 * channels[1] + channels[2] ))"
+
+    REPLY="${1%%"${depth}"*}${depth}${color}m"
+}
+
 progress_set_styles() {
-    local index
+    local waiting \
+          shine \
+          index
 
     for (( index = 0; index < ${#PROGRESS_THEME_TRAIL[@]}; index++ )); do
         log_style "${PROGRESS_THEME_TRAIL[index]}"
         PROGRESS_SGR_TRAIL[index]="${REPLY}"
+    done
+    for (( index = 0; index < ${#PROGRESS_THEME_ROWS[@]}; index++ )); do
+        log_style "${PROGRESS_THEME_ROWS[index]}"
+        PROGRESS_SGR_ROWS[index]="${REPLY}"
     done
 
     log_style "${PROGRESS_THEME_SPINNER}"
@@ -89,10 +206,40 @@ progress_set_styles() {
     PROGRESS_SGR_TEXT="${REPLY}"
     log_style "${PROGRESS_THEME_TEXT}" "${LOG_ATTRIBUTE_BOLD}"
     PROGRESS_SGR_TITLE="${REPLY}"
+    PROGRESS_SGR_HEADLINE=""
+    [[ -z "${LOG_SGR_RESET}" ]] || PROGRESS_SGR_HEADLINE="${LOG_ESCAPE}[${LOG_ATTRIBUTE_BOLD};${PROGRESS_ANSI_HEADLINE}m"
     log_style "${PROGRESS_THEME_KEY}"
     PROGRESS_SGR_KEY="${REPLY}"
-    log_style "${PROGRESS_THEME_YES}"
-    PROGRESS_SGR_YES="${REPLY}"
+    log_style "${PROGRESS_THEME_SELECTED}"
+    PROGRESS_SGR_SELECTED="${REPLY}"
+
+    # A question that waits: its letters in their own color. The glow lights a letter towards its
+    # full light as far as progress_glow says, a glow of the whole question as PROGRESS_PULSE says.
+    log_style "${PROGRESS_THEME_ASK}"
+    waiting="${REPLY}"
+    progress_mix "${waiting}" "${PROGRESS_SGR_TEXT}" "${PROGRESS_GLOW_SHINE}"
+    shine="${REPLY}"
+    PROGRESS_SGR_GLOW=()
+    for (( index = -PROGRESS_GLOW_REACH; index <= PROGRESS_GLOW_REACH; index++ )); do
+        progress_glow "${index}"
+        progress_mix "${waiting}" "${shine}" "${REPLY}"
+        PROGRESS_SGR_GLOW[index + PROGRESS_GLOW_REACH]="${REPLY}"
+    done
+    PROGRESS_SGR_GLOW[2 * PROGRESS_GLOW_REACH + 1]="${waiting}"
+    PROGRESS_SGR_PULSE=()
+    for (( index = 0; index < ${#PROGRESS_PULSE[@]}; index++ )); do
+        progress_mix "${waiting}" "${shine}" "${PROGRESS_PULSE[index]}"
+        PROGRESS_SGR_PULSE[index]="${REPLY}"
+    done
+
+    # The banner logo: its pieces in the colors of the trail, its rows once it is in place in theirs,
+    # what belongs to no piece in the color of the spinner, and the text color it flickers to.
+    ANIMATION_COLORS=("${PROGRESS_SGR_TRAIL[@]}")
+    ANIMATION_ROW_STYLES=("${PROGRESS_SGR_ROWS[@]}")
+    ANIMATION_STYLE_STATIC="${PROGRESS_SGR_SPINNER}"
+    ANIMATION_STYLE_TEXT="${PROGRESS_SGR_TEXT}"
+    ANIMATION_RESET="${LOG_SGR_RESET}"
+    animation_set_fades
 }
 
 # True when animation is drawn: stderr is a terminal that understands cursor movement. Off under
@@ -153,34 +300,93 @@ progress_percent() {
     (( REPLY <= 100 )) || REPLY=100
 }
 
-# usage: progress_sweep [percentage]  (REPLY: the cells the trail sweeps)
-# The filled part of the bar, so that the trail ends where the progress is. The whole bar when no
-# percentage is shown.
+# usage: progress_sweep [percentage]  (REPLY: the cells the trail bounces in)
+# The filled part of the bar, so that the trail bounces off where the progress is. The whole bar
+# when no percentage is shown.
 progress_sweep() {
     REPLY=$(( ${1:-100} * PROGRESS_BAR_WIDTH / 100 ))
 }
 
-# usage: progress_frame <step> <label> [percentage]  (line in REPLY)
-# A trail of PROGRESS_TRAIL cells sweeps over the bar, one cell per step, then starts again: it shows
-# that the script is alive, not how far the step is. With a percentage the bar is filled up to it,
-# the trail sweeps that filled part only, and the number follows the bar: that shows how far the
-# script is.
+# usage: progress_rebound <wall>  (REPLY: how far the trail bounces back off the wall, in cells)
+# PROGRESS_REBOUND, or the cells its head has left of the wall when there are fewer, at least one.
+progress_rebound() {
+    REPLY="${PROGRESS_REBOUND}"
+    (( REPLY <= ${1} )) || REPLY="${1}"
+    (( REPLY > 0 )) || REPLY=1
+}
+
+# usage: progress_path <wall> <trail> [kick]  (REPLY: how far its head is from the wall, a frame each)
+# The head of the trail is held on the wall, the last cell that is done, as by a magnet: it bounces
+# a few cells off it, slower and slower, and falls back, faster and faster, see progress_rebound and
+# animation_fall, until the progress changes. These are the frames until it is back on the wall,
+# from where the line before left the trail, see progress_loop:
+#   not there yet, kicked (the wall moved away), or further away than its bounce
+#                      it snaps onto the wall: no frame here
+#   on its way left    it rises the rest of its bounce, then falls
+#   on its way down    it falls the rest of the way
+#   at the wall        it bounces: no frame here
+# Without a cell between the wall and the left edge there is no room for it, and no frame.
+progress_path() {
+    local wall="${1}" \
+          trail="${2}" \
+          kick="${3:-0}" \
+          heights=() \
+          rest="" \
+          distance \
+          fall \
+          index \
+          top
+
+    REPLY=""
+    (( wall >= 1 && trail > 0 && kick == 0 )) || return 0
+
+    progress_rebound "${wall}"
+    top="${REPLY}"
+    REPLY=""
+    distance=$(( wall - (trail - 1) % PROGRESS_BAR_WIDTH ))
+    (( distance > 0 && distance <= top )) || return 0
+
+    # The fall it is in, from the top of its bounce.
+    animation_fall "${top}"
+    fall="${REPLY}"
+    read -r -a heights <<< "${fall}"
+
+    if (( (trail - 1) / PROGRESS_BAR_WIDTH == 1 )); then
+        # On its way left: the fall played backwards from where it is, then that fall.
+        for (( index = ${#heights[@]} - 1; index >= 0; index-- )); do
+            (( heights[index] <= distance )) || rest+="${heights[index]} "
+        done
+        rest+="${fall}"
+    else
+        for (( index = 0; index < ${#heights[@]}; index++ )); do
+            (( heights[index] >= distance )) || rest+="${heights[index]} "
+        done
+    fi
+
+    REPLY="${rest% }"
+}
+
+# usage: progress_frame <step> <label> [percentage] [head]  (line in REPLY)
+# The spinner of the step, the bar, the number and the label. With a percentage the bar is filled up
+# to it and the number follows the bar: that shows how far the script is. A trail of PROGRESS_TRAIL
+# cells ends at the head, in the colors of the trail from the head back, cut at the left edge: it
+# bounces in the filled part, in the whole bar without a percentage, and shows that the script is
+# alive, see progress_path. Without a head there is no trail.
 progress_frame() {
     local step="${1}" \
           label="${2}" \
           percent="${3:-}" \
+          head="${4:--1}" \
           bar="" \
           number="" \
           filled=0 \
           sweep \
-          head \
           age \
           index
 
     progress_sweep "${percent}"
     sweep="${REPLY}"
     [[ -z "${percent}" ]] || filled="${sweep}"
-    head=$(( step % (sweep + PROGRESS_TRAIL) ))
 
     for (( index = 0; index < PROGRESS_BAR_WIDTH; index++ )); do
         age=$(( head - index ))
@@ -206,35 +412,66 @@ progress_frame() {
     REPLY+=" ${bar}${LOG_SGR_RESET}${number} ${label}"
 }
 
-# usage: progress_loop <label> <row> [percentage] [first frame]
-# Redraws the line on the reserved row until it is ended or the script is gone. Ended, it leaves with
-# the place of its trail as its status: a subshell has no other way to hand a number back, and a
-# place is below 128, the status of a loop that was killed before it could report.
+# usage: progress_loop <label> <row> [percentage] [trail] [kick]
+# Redraws the line on the reserved row until it is ended or the script is gone: the trail goes its
+# path from where the line before left it, see progress_path, then bounces off the wall, again and
+# again. The trail is 0 before it shows up, else the cell of its head plus 1, plus the width of the
+# bar while it rises off the wall. Kick 1: the part that is done just grew, the trail snaps onto its
+# new end. Ended, the loop leaves with the trail as its status: a subshell has no other way to hand a
+# number back, and the trail is below 128, the status of a loop that was killed before it could
+# report.
 progress_loop() {
     local label="${1}" \
           row="${2}" \
           percent="${3:-}" \
-          step="${4:-0}" \
-          round
+          trail="${4:-0}" \
+          kick="${5:-0}" \
+          distances=() \
+          bounces=() \
+          frame=0 \
+          head="" \
+          distance \
+          last \
+          wall
 
-    # The frames of one round of the trail: over the cells it sweeps, then out of them.
     progress_sweep "${percent}"
-    # The trap below reads it, in a string ShellCheck does not look into.
-    # shellcheck disable=SC2034
-    round=$(( REPLY + PROGRESS_TRAIL ))
+    wall=$(( REPLY - 1 ))
+    # How far from the wall it was: which way it goes in the first frame.
+    last="${wall}"
+    (( trail == 0 )) || last=$(( wall - (trail - 1) % PROGRESS_BAR_WIDTH ))
+    progress_path "${wall}" "${trail}" "${kick}"
+    read -r -a distances <<< "${REPLY}"
+    progress_rebound "${wall}"
+    animation_bounce "${REPLY}"
+    read -r -a bounces <<< "${REPLY}"
+    (( wall >= 1 )) || trail=0
 
     # The subshell inherits errexit and, under errtrace, the ERR trap: a failed draw must not log.
     set +eE
     trap - ERR
-    trap 'exit "$(( step % round ))"' TERM
+    trap 'exit "${trail}"' TERM
 
     while kill -0 "$$" 2> /dev/null; do
-        progress_frame "${step}" "${label}" "${percent}"
+        (( wall < 1 )) || {
+            if (( frame < ${#distances[@]} )); then
+                distance="${distances[frame]}"
+            else
+                distance="${bounces[(frame - ${#distances[@]}) % ${#bounces[@]}]}"
+            fi
+
+            head=$(( wall - distance ))
+            # On its way left when it got further from the wall.
+            trail=$(( head + 1 ))
+            (( distance <= last )) || trail=$(( trail + PROGRESS_BAR_WIDTH ))
+            last="${distance}"
+        }
+
+        progress_frame "${frame}" "${label}" "${percent}" "${head}"
         # One write per frame: save the cursor, draw on the row, clear the rest, restore the cursor.
         printf '%s7%s[%d;1H%s%s[K%s8' \
             "${LOG_ESCAPE}" "${LOG_ESCAPE}" "${row}" "${REPLY}" "${LOG_ESCAPE}" "${LOG_ESCAPE}" >&2
 
-        step=$(( step + 1 ))
+        frame=$(( frame + 1 ))
         sleep "${PROGRESS_INTERVAL}"
     done
 }
@@ -260,40 +497,45 @@ progress_start() {
     progress_animate
 }
 
-# Ends the loop that draws the line, if there is one, and keeps the place of its trail. What the
-# loop drew stays on the row.
+# Ends the loop that draws the line, if there is one, and keeps its trail, see _progress_trail. What
+# the loop drew stays on the row.
 progress_halt() {
-    local place=0
+    local trail=0
 
     [[ -n "${_progress_pid}" ]] || return 0
 
     kill "${_progress_pid}" 2> /dev/null || true
-    wait "${_progress_pid}" 2> /dev/null || place="$?"
+    wait "${_progress_pid}" 2> /dev/null || trail="$?"
     _progress_pid=""
 
-    # 128 and more: the loop was killed before it could report, the place stays as it was.
-    (( place >= 128 )) || _progress_step="${place}"
+    # 128 and more: the loop was killed before it could report, the trail stays as it was.
+    (( trail >= 128 )) || _progress_trail="${trail}"
 }
 
-# Draws the line of the current step on the reserved row, in the background, with the percentage
-# of now and from the place the trail was at. Takes the place of a loop that is already drawing.
+# usage: progress_animate [kick]
+# Draws the line of the current step on the reserved row, in the background, with the percentage of
+# now and the trail where the line before left it. Takes the place of a loop that is already drawing.
+# Kick 1: the part that is done just grew, the trail rushes to its new end.
 progress_animate() {
+    local kick="${1:-0}"
+
     progress_halt
     progress_percent
 
     # Not holding stdout: a caller's command substitution would wait for the loop.
-    progress_loop "${_progress_label}" "${_progress_row}" "${REPLY}" "${_progress_step}" > /dev/null &
+    progress_loop "${_progress_label}" "${_progress_row}" "${REPLY}" "${_progress_trail}" "${kick}" > /dev/null &
     _progress_pid="$!"
 }
 
-# Counts a step as done. A line that is drawn shows the new percentage at once.
+# Counts a step as done. A line that is drawn shows the new percentage at once, and its trail rushes
+# to the new end of the part that is done.
 progress_advance() {
     _progress_done=$(( _progress_done + 1 ))
 
     [[ -n "${_progress_pid}" ]] || return 0
     (( _progress_total > 0 )) || return 0
 
-    progress_animate
+    progress_animate 1
 }
 
 # Stops the line, clears its row and gives the whole screen back. Does nothing without a start.
@@ -335,222 +577,92 @@ progress_run() {
     return "${status}"
 }
 
-# usage: progress_logo_load <file>
-# Reads the logo and cuts it into its pieces, see PROGRESS_LOGO. What is not a readable file leaves
-# no rows: the logo is decoration and must not stop the script.
-progress_logo_load() {
-    local file="${1:?file required}" \
-          start=-1 \
-          column \
-          filled \
-          index \
-          row
+# usage: progress_banner_scale <height>
+# Sets ANIMATION_SCALE to the largest size of the logo the terminal has room for, up to
+# PROGRESS_BANNER_SCALE: the rows of the canvas, the headroom, the logo and the line, and a row for
+# the cursor below it, and its columns, where a piece that starts bigger can reach past the logo,
+# and at twice the size one more for the shadow. False when there is room for none. A row that
+# wraps would break the redraw.
+progress_banner_scale() {
+    local height="${1}" \
+          scale
 
-    PROGRESS_LOGO=()
-    PROGRESS_LOGO_WIDTH=0
-    PROGRESS_LOGO_BAR=""
-    PROGRESS_LOGO_STARTS=()
-    PROGRESS_LOGO_LENGTHS=()
+    for (( scale = PROGRESS_BANNER_SCALE; scale >= 1; scale-- )); do
+        progress_room "$(( (ANIMATION_HEADROOM + height + 1) * scale + 1 ))" \
+            "$(( ANIMATION_REACH * scale + scale - 1 + ${#PROGRESS_INDENT} ))" || continue
+        ANIMATION_SCALE="${scale}"
 
-    [[ -f "${file}" && -r "${file}" ]] || return 0
-
-    while IFS= read -r row || [[ -n "${row}" ]]; do
-        PROGRESS_LOGO+=("${row}")
-        (( ${#row} <= PROGRESS_LOGO_WIDTH )) || PROGRESS_LOGO_WIDTH="${#row}"
-    done < "${file}"
-
-    printf -v PROGRESS_LOGO_BAR '%*s' "${PROGRESS_LOGO_WIDTH}" ""
-    PROGRESS_LOGO_BAR="${PROGRESS_LOGO_BAR// /${PROGRESS_UPPER}}"
-
-    # The column after the last one is blank in every row: it ends the last piece.
-    for (( column = 0; column <= PROGRESS_LOGO_WIDTH; column++ )); do
-        filled=""
-        for (( index = 0; index < ${#PROGRESS_LOGO[@]}; index++ )); do
-            filled+="${PROGRESS_LOGO[index]:column:1}"
-        done
-
-        if [[ "${filled}" == *[![:space:]]* ]]; then
-            (( start >= 0 )) || start="${column}"
-        elif (( start >= 0 )); then
-            PROGRESS_LOGO_STARTS+=("${start}")
-            PROGRESS_LOGO_LENGTHS+=("$(( column - start ))")
-            start=-1
-        fi
+        return 0
     done
+
+    return 1
 }
 
-# usage: progress_logo_bar <frame> <base>  (the bar as it is at that frame, in REPLY)
-# The bar the pieces land on. Its first part, under the first half of the pieces, is there from the
-# start. Each later piece brings the part under it when it lands, in its own color: the last piece
-# completes the bar. "flash" shows what is there of the bar in the text color.
-progress_logo_bar() {
-    local frame="${1}" \
-          base="${2}" \
-          height="${#PROGRESS_LOGO[@]}" \
-          pieces="${#PROGRESS_LOGO_STARTS[@]}" \
-          color \
-          end \
-          first \
-          piece \
-          start
+# usage: progress_center <width> [reach]  (REPLY: the blanks in front of a text that wide)
+# On a terminal, as many blanks as center the text, as specify centers its banner: half of what the
+# line leaves, rounded down. Never so many that the reach, the columns the text can take, runs past
+# the end of the line, and none where the text is wider than the line. Anywhere else the indent: a
+# pipe or a file has no width to center in.
+progress_center() {
+    local width="${1}" \
+          reach="${2:-${1}}" \
+          columns="" \
+          blanks
 
-    first=$(( pieces / 2 ))
-    REPLY=""
+    REPLY="${PROGRESS_INDENT}"
+    progress_enabled || return 0
+    IFS=' ' read -r _ columns <<< "$(progress_terminal_size)" || return 0
+    [[ "${columns}" =~ ^[0-9]+$ ]] || return 0
 
-    # The part from the start is taken as the part of the piece before the first later one.
-    for (( piece = first - 1; piece < pieces; piece++ )); do
-        start=0
-        color="${PROGRESS_SGR_SPINNER}"
-
-        (( piece < first )) || {
-            (( frame >= (piece + 1) * height )) || break
-
-            start="${PROGRESS_LOGO_STARTS[piece]}"
-            color="${PROGRESS_SGR_TRAIL[piece % ${#PROGRESS_THEME_TRAIL[@]}]}"
-        }
-
-        # A part ends where the piece after it starts, the last one at the end of the logo.
-        end="${PROGRESS_LOGO_WIDTH}"
-        (( piece + 1 >= pieces )) || end="${PROGRESS_LOGO_STARTS[piece + 1]}"
-        [[ "${base}" != "flash" ]] || color="${PROGRESS_SGR_TEXT}"
-
-        REPLY+="${color}${PROGRESS_LOGO_BAR:start:end - start}${LOG_SGR_RESET}"
-    done
+    blanks=$(( (columns - width) / 2 ))
+    (( blanks <= columns - reach )) || blanks=$(( columns - reach ))
+    (( blanks >= 0 )) || blanks=0
+    printf -v REPLY '%*s' "${blanks}" ""
 }
 
-# usage: progress_logo_frame <frame> <base> [style]  (frame in REPLY)
-# The pieces of the logo come down like falling blocks: one after the other, a row per frame, from
-# the top of the canvas onto a bar below the logo. Piece p enters with frame p * rows + 1 and rests
-# from frame (p + 1) * rows on, so the logo is complete at frame pieces * rows.
-# <base> is what the pieces rest on: "bar", "flash" for the bar in the text color, or "none": the
-# bar is gone and the logo sits a row lower, in the row of the bar, where it stays.
-# A style replaces the colors of the pieces.
-progress_logo_frame() {
-    local frame="${1}" \
-          base="${2}" \
-          style="${3:-}" \
-          height="${#PROGRESS_LOGO[@]}" \
-          canvas="" \
-          lowered=0 \
-          above \
-          color \
-          cursor \
-          line \
-          piece \
-          row \
-          segment \
-          start \
-          text
-
-    [[ "${base}" != "none" ]] || lowered=1
-
-    for (( line = 0; line <= height; line++ )); do
-        text=""
-        cursor=0
-
-        for (( piece = 0; piece < ${#PROGRESS_LOGO_STARTS[@]}; piece++ )); do
-            # The rows the piece is still above its place. It is not on the canvas yet while that
-            # is its whole height or more: then no row of it falls on a line.
-            above=$(( (piece + 1) * height - frame ))
-            (( above > 0 )) || above=0
-            row=$(( line - lowered + above ))
-            (( row >= 0 && row < height )) || continue
-
-            start="${PROGRESS_LOGO_STARTS[piece]}"
-            segment="${PROGRESS_LOGO[row]:start:PROGRESS_LOGO_LENGTHS[piece]}"
-            # Without the blanks at its end: no line ends in blanks, and the piece after it is set
-            # at its own column.
-            segment="${segment%"${segment##*[![:space:]]}"}"
-            [[ -n "${segment}" ]] || continue
-
-            color="${style:-${PROGRESS_SGR_TRAIL[piece % ${#PROGRESS_THEME_TRAIL[@]}]}}"
-            printf -v text '%s%*s%s%s%s' "${text}" "$(( start - cursor ))" "" "${color}" "${segment}" "${LOG_SGR_RESET}"
-            cursor=$(( start + ${#segment} ))
-        done
-
-        [[ "${base}" == "none" ]] || (( line < height )) || {
-            progress_logo_bar "${frame}" "${base}"
-            text="${REPLY}"
-        }
-
-        [[ -z "${text}" ]] || canvas+="${PROGRESS_INDENT}${text}"
-        canvas+="${LOG_NEWLINE}"
-    done
-
-    REPLY="${canvas}"
-}
-
-# usage: progress_logo_draw <seconds> <frame> <base> [style]
-# Draws the frame over the one before it, then waits. The cursor rests below the canvas, so a script
-# that is interrupted leaves a clean screen.
-progress_logo_draw() {
-    local seconds="${1}"
-
-    shift
-    progress_logo_frame "$@"
-    # Back to the top of the canvas, the logo and the row of the bar, erase to the end of the screen, draw.
-    printf '%s[%dA%s[J%s' "${LOG_ESCAPE}" "$(( ${#PROGRESS_LOGO[@]} + 1 ))" "${LOG_ESCAPE}" "${REPLY}" >&2
-
-    sleep "${seconds}"
-}
-
-# Plays the logo like falling blocks. The pieces come down one after the other onto the bar, and the
-# later ones complete it. The complete bar flickers between its colors and the text color and goes,
-# and the logo drops into the row of the bar. There it flickers the same way and stays in the text
-# color.
-progress_logo_animate() {
-    local landed="$(( ${#PROGRESS_LOGO_STARTS[@]} * ${#PROGRESS_LOGO[@]} ))" \
-          frame \
-          flicker
-
-    # The empty canvas with its bar makes the room that every frame is drawn over.
-    progress_logo_frame 0 bar
-    printf '%s' "${REPLY}" >&2
-
-    for (( frame = 1; frame < landed; frame++ )); do
-        progress_logo_draw "${PROGRESS_LOGO_DELAY}" "${frame}" bar
-    done
-
-    for (( flicker = 0; flicker < PROGRESS_LOGO_FLICKERS; flicker++ )); do
-        progress_logo_draw "${PROGRESS_LOGO_BLINK}" "${landed}" bar
-        progress_logo_draw "${PROGRESS_LOGO_BLINK}" "${landed}" flash
-    done
-
-    for (( flicker = 0; flicker < PROGRESS_LOGO_FLICKERS; flicker++ )); do
-        progress_logo_draw "${PROGRESS_LOGO_BLINK}" "${landed}" none
-        progress_logo_draw "${PROGRESS_LOGO_BLINK}" "${landed}" none "${PROGRESS_SGR_TEXT}"
-    done
-}
-
-# usage: progress_banner <logo file> <headline> <subtitle>
-# Shows the logo, then a blank line, the headline in bold, the subtitle and a blank line. The logo
-# is animated on a terminal with room for it and printed at once anywhere else: the text is the
-# same, the animated logo ends a row lower.
+# usage: progress_banner <logo file> <headline> <subtitle> [animation file]
+# Shows the logo, then the headline in bold bright yellow between two blank lines, the subtitle and a
+# blank line. The logo is animated on a terminal with room for it, built from the pieces of the
+# animation file, and printed at once anywhere else: the text is the same, the animated logo ends
+# below the headroom and a row lower. It can play at twice its size and end with specify's shadow,
+# see progress_banner_scale. On a terminal the logo is centered as one block, and the headline and
+# the subtitle each on its own, as specify centers its banner and its tagline, see progress_center.
 progress_banner() {
     local file="${1:?logo file required}" \
           headline="${2:?headline required}" \
           subtitle="${3:?subtitle required}" \
+          animation="${4:-}" \
+          ANIMATION_INDENT="${ANIMATION_INDENT}" \
           height \
+          indent \
           row
 
-    progress_logo_load "${file}"
-    height="${#PROGRESS_LOGO[@]}"
+    animation_load "${file}" "${animation}"
+    height="${#ANIMATION_ART[@]}"
 
-    # Two rows more than the logo: the bar, and the cursor below the canvas. A row that wraps would
-    # break the redraw. The pieces are cut by column, which needs a shell that counts characters, not
-    # bytes: in a locale without UTF-8 the logo is printed whole.
-    if (( height > 0 && ${#PROGRESS_FULL} == 1 )) &&
-        progress_room "$(( height + 2 ))" "$(( PROGRESS_LOGO_WIDTH + ${#PROGRESS_INDENT} ))"; then
-        progress_logo_animate
+    # The cells are cut by column, which needs a shell that counts characters, not bytes: in a
+    # locale without UTF-8 the logo is printed whole.
+    if (( height > 0 && ${#PROGRESS_FULL} == 1 )) && progress_banner_scale "${height}"; then
+        # The canvas of this banner, centered as one block: the art and, at twice its size, the
+        # column of its shadow. Where a piece reaches past the art the canvas still ends on the line.
+        progress_center "$(( ANIMATION_WIDTH * ANIMATION_SCALE + ANIMATION_SCALE - 1 ))" \
+            "$(( ANIMATION_REACH * ANIMATION_SCALE + ANIMATION_SCALE - 1 ))"
+        ANIMATION_INDENT="${REPLY}"
+        animation_play
     else
+        progress_center "${ANIMATION_WIDTH}"
+        indent="${REPLY}"
         for (( row = 0; row < height; row++ )); do
-            printf '%s%s%s%s\n' "${PROGRESS_INDENT}" "${PROGRESS_SGR_TEXT}" "${PROGRESS_LOGO[row]}" "${LOG_SGR_RESET}" >&2
+            printf '%s%s%s%s\n' "${indent}" "${PROGRESS_SGR_TEXT}" "${ANIMATION_ART[row]}" "${LOG_SGR_RESET}" >&2
         done
     fi
 
-    printf '\n%s%s%s%s\n%s%s%s%s\n\n' \
-        "${PROGRESS_INDENT}" "${PROGRESS_SGR_TITLE}" "${headline}" "${LOG_SGR_RESET}" \
-        "${PROGRESS_INDENT}" "${PROGRESS_SGR_EMPTY}" "${subtitle}" "${LOG_SGR_RESET}" >&2
+    progress_center "${#headline}"
+    indent="${REPLY}"
+    progress_center "${#subtitle}"
+    printf '\n%s%s%s%s\n\n%s%s%s%s\n\n' \
+        "${indent}" "${PROGRESS_SGR_HEADLINE}" "${headline}" "${LOG_SGR_RESET}" \
+        "${REPLY}" "${PROGRESS_SGR_EMPTY}" "${subtitle}" "${LOG_SGR_RESET}" >&2
 }
 
 # True when a question can be asked: the terminal shows it and the answer is typed there.
@@ -558,38 +670,223 @@ progress_interactive() {
     [[ -t 0 ]] && log_stderr_is_terminal
 }
 
+# usage: progress_ask_frame <frame> <question>  (line in REPLY)
+# The question while it waits for its answer: the star in its shape of the frame, in the color of a
+# letter the glow is not on, and the question. A glow runs over it from its last letter to its
+# first, a letter every PROGRESS_GLOW_PACE frames, PROGRESS_GLOW_RUNS times: its head starts its reach
+# after the last letter and runs until it is as far before the first one. Then the whole question
+# glows PROGRESS_GLOW_PULSES times, rests PROGRESS_GLOW_REST frames, and all starts over.
+progress_ask_frame() {
+    local frame="${1}" \
+          question="${2}" \
+          out=$(( 2 * PROGRESS_GLOW_REACH + 1 )) \
+          pulse="${#PROGRESS_PULSE[@]}" \
+          letters="" \
+          last="" \
+          distance \
+          head \
+          index \
+          run \
+          runs \
+          style \
+          time
+
+    run=$(( (${#question} + 2 * PROGRESS_GLOW_REACH) * PROGRESS_GLOW_PACE ))
+    runs=$(( PROGRESS_GLOW_RUNS * run ))
+    time=$(( frame % (runs + PROGRESS_GLOW_PULSES * pulse + PROGRESS_GLOW_REST) ))
+    REPLY="${PROGRESS_SGR_GLOW[out]}${PROGRESS_STAR[frame % ${#PROGRESS_STAR[@]}]} "
+
+    # After the runs the whole question has one style, while it glows and while it rests.
+    if (( time >= runs )); then
+        style="${PROGRESS_SGR_GLOW[out]}"
+        (( time - runs >= PROGRESS_GLOW_PULSES * pulse )) || style="${PROGRESS_SGR_PULSE[(time - runs) % pulse]}"
+        REPLY+="${style}${question}${LOG_SGR_RESET}"
+        return 0
+    fi
+
+    head=$(( ${#question} - 1 + PROGRESS_GLOW_REACH - time % run / PROGRESS_GLOW_PACE ))
+
+    for (( index = 0; index < ${#question}; index++ )); do
+        # Counted the way the glow goes: the letters it reaches next are ahead of its head.
+        distance=$(( head - index ))
+        style="${PROGRESS_SGR_GLOW[out]}"
+        (( distance < -PROGRESS_GLOW_REACH || distance > PROGRESS_GLOW_REACH )) ||
+            style="${PROGRESS_SGR_GLOW[distance + PROGRESS_GLOW_REACH]}"
+
+        # A style once for the letters in a row that share it.
+        [[ "${style}" == "${last}" ]] || letters+="${style}"
+        last="${style}"
+        letters+="${question:index:1}"
+    done
+
+    REPLY+="${letters}${LOG_SGR_RESET}"
+}
+
+# usage: progress_ask_animated <question> <yes label> <no label>
+# True when the question is animated: colors are on, since the glow is one, the shell counts
+# characters, not bytes, and the terminal has a row for each line of the question and is wider than
+# its lines. A line that wraps would move the question off the row that is drawn over.
+progress_ask_animated() {
+    local text \
+          width=0
+
+    [[ -n "${LOG_SGR_RESET}" ]] && (( ${#PROGRESS_FULL} == 1 )) || return 1
+
+    for text in "$@"; do
+        (( ${#text} <= width )) || width="${#text}"
+    done
+
+    progress_room "${PROGRESS_ASK_ROWS}" "$(( width + PROGRESS_ASK_MARGIN ))"
+}
+
+# usage: progress_ask_draw <line>
+# One write: save the cursor, draw the line on the row of the question, clear the rest, restore the
+# cursor.
+progress_ask_draw() {
+    printf '%s7%s[%dA\r%s%s[K%s8' \
+        "${LOG_ESCAPE}" "${LOG_ESCAPE}" "$(( PROGRESS_ASK_ROWS - 1 ))" "${1}" "${LOG_ESCAPE}" "${LOG_ESCAPE}" >&2
+}
+
+# usage: progress_ask_loop <question>
+# Draws the question a frame after the other, until it is ended or the script is gone.
+progress_ask_loop() {
+    local question="${1}" \
+          frame=0
+
+    # As in progress_loop: a failed draw must not log.
+    set +eE
+    trap - ERR
+    trap 'exit 0' TERM
+
+    while kill -0 "$$" 2> /dev/null; do
+        progress_ask_frame "${frame}" "${question}"
+        progress_ask_draw "${REPLY}"
+
+        frame=$(( frame + 1 ))
+        sleep "${PROGRESS_ASK_INTERVAL}"
+    done
+}
+
+# usage: progress_ask_start <question> <yes label> <no label>
+# Animates the question in the background, where it is animated, see progress_ask_animated.
+# shortcut: the star and the glow start over after each key that draws the choices, hand the frame
+# back as progress_loop does its trail if that shows.
+progress_ask_start() {
+    progress_ask_animated "$@" || return 0
+
+    # Not holding stdout: a caller's command substitution would wait for the loop.
+    progress_ask_loop "${1}" > /dev/null &
+    _progress_ask_pid="$!"
+}
+
+# Ends the loop that animates the question, if there is one. What it drew stays on the row.
+progress_ask_halt() {
+    [[ -n "${_progress_ask_pid}" ]] || return 0
+
+    kill "${_progress_ask_pid}" 2> /dev/null || true
+    wait "${_progress_ask_pid}" 2> /dev/null || true
+    _progress_ask_pid=""
+}
+
+# usage: progress_ask_stop <question>
+# Ends the animation of the question, if there is one, and puts the question back as it is without.
+progress_ask_stop() {
+    [[ -n "${_progress_ask_pid}" ]] || return 0
+
+    progress_ask_halt
+    progress_ask_draw "${PROGRESS_SGR_TITLE}${1}${LOG_SGR_RESET}"
+}
+
+# usage: progress_choices <yes label> <no label> <selected>
+# A step of progress_confirm: a line for each choice. The selected one, 0 for yes or 1 for no, is
+# marked with the pointer and the style of its label.
+progress_choices() {
+    local yes="${1}" \
+          no="${2}" \
+          selected="${3}" \
+          marks=("${PROGRESS_INDENT}" "${PROGRESS_INDENT}") \
+          styles=("${PROGRESS_SGR_EMPTY}" "${PROGRESS_SGR_EMPTY}")
+
+    marks[selected]="${PROGRESS_POINTER}"
+    styles[selected]="${PROGRESS_SGR_SELECTED}"
+
+    printf '%s%s%-4s%s %s%s%s %s(default)%s\n' \
+        "${PROGRESS_SGR_KEY}" "${marks[0]}" "y" "${LOG_SGR_RESET}" \
+        "${styles[0]}" "${yes}" "${LOG_SGR_RESET}" \
+        "${PROGRESS_SGR_EMPTY}" "${LOG_SGR_RESET}" >&2
+    printf '%s%s%-4s%s %s%s%s\n' \
+        "${PROGRESS_SGR_KEY}" "${marks[1]}" "n" "${LOG_SGR_RESET}" \
+        "${styles[1]}" "${no}" "${LOG_SGR_RESET}" >&2
+}
+
+# usage: progress_select <selected>
+# A step of progress_confirm, which shares its locals: selects a choice and draws both over the ones
+# before. Nothing where nothing can be drawn over, see progress_enabled. The animation of the
+# question pauses meanwhile: two that draw at once would move each other's cursor.
+progress_select() {
+    progress_enabled || return 0
+
+    selected="${1}"
+    progress_ask_halt
+    printf '%s[2A%s[J' "${LOG_ESCAPE}" "${LOG_ESCAPE}" >&2
+    progress_choices "${yes}" "${no}" "${selected}"
+    progress_ask_start "${question}" "${yes}" "${no}"
+}
+
 # usage: progress_confirm <question> <yes label> <no label>
-# Shows both choices and reads one key. Enter, y and Y say yes, the default. n and N say no. Any
-# other key is skipped. True for yes. Without a terminal nothing is asked and the answer is yes: a
-# pipe or a job cannot type. No when the input ends before an answer.
+# Shows both choices, yes selected, and reads keys. The arrows up and down select yes and no, Enter
+# takes what is selected. y and Y say yes, n and N say no. Any other key is skipped, and so are the
+# arrows where nothing can be drawn over, see progress_select. True for yes. Without a terminal
+# nothing is asked and the answer is yes: a pipe or a job cannot type. No when the input ends before
+# an answer. While it waits the question is animated, see progress_ask_frame, where it can be, see
+# progress_ask_animated: answered, it is the plain question again.
 progress_confirm() {
     local question="${1:?question required}" \
           yes="${2:?yes label required}" \
           no="${3:?no label required}" \
           answer=1 \
+          selected=0 \
+          typed="" \
+          before \
           key
 
     progress_interactive || return 0
 
     printf '%s%s%s\n\n' "${PROGRESS_SGR_TITLE}" "${question}" "${LOG_SGR_RESET}" >&2
-    printf '%s%s%-4s%s %s%s%s %s(default)%s\n' \
-        "${PROGRESS_INDENT}" "${PROGRESS_SGR_KEY}" "y" "${LOG_SGR_RESET}" \
-        "${PROGRESS_SGR_YES}" "${yes}" "${LOG_SGR_RESET}" \
-        "${PROGRESS_SGR_EMPTY}" "${LOG_SGR_RESET}" >&2
-    printf '%s%s%-4s%s %s%s%s\n' \
-        "${PROGRESS_INDENT}" "${PROGRESS_SGR_KEY}" "n" "${LOG_SGR_RESET}" \
-        "${PROGRESS_SGR_EMPTY}" "${no}" "${LOG_SGR_RESET}" >&2
+    progress_choices "${yes}" "${no}" "${selected}"
+    progress_ask_start "${question}" "${yes}" "${no}"
 
     while IFS= read -r -s -n 1 key; do
-        case "${key}" in
-            "" | y | Y)
+        # An arrow comes as three characters: an escape, [ or O, then A for up or B for down.
+        before="${typed}"
+        typed=""
+
+        case "${before}:${key}" in
+            *:"${LOG_ESCAPE}") typed="escape" ;;
+            escape:"[" | escape:O) typed="arrow" ;;
+            arrow:A) progress_select 0 ;;
+            arrow:B) progress_select 1 ;;
+            arrow:*) ;;
+            *:)
+                answer="${selected}"
+
+                break
+                ;;
+            *:y | *:Y)
+                progress_select 0
                 answer=0
 
                 break
                 ;;
-            n | N) break ;;
+            *:n | *:N)
+                progress_select 1
+
+                break
+                ;;
         esac
     done
+
+    progress_ask_stop "${question}"
 
     # The key is not shown: a blank line sets what follows apart from the choices.
     printf '\n' >&2

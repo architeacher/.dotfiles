@@ -103,7 +103,7 @@ brew "zoxide"                               # 🤓 A smarter cd command.
 # Security
 brew "age"                                  # 👴 A modern and secure file encryption tool.
 brew "age-plugin-yubikey"                   # Plugin for encrypting files with age and PIV tokens such as YubiKeys.
-brew "gitleaks"                             # Audit git repos for secrets
+brew "betterleaks"                          # Secrets scanner built for configurability and speed
 brew "nmap"                                 # 🕵️‍♂️ A port scanning utility for large networks.
 brew "sops"                                 # Editor of encrypted files.
 brew "trivy"                                # 🕵🏻‍♂️ A security scanner for vulnerabilities, misconfigurations, secrets.
@@ -128,6 +128,7 @@ cask "caffeine"                             # ☕️ Prevents the system from go
 cask "coderabbit"                           # 🐰
 cask "handy"                                # ✋ A speech-to-text application.
 cask "jetbrains-toolbox"
+cask "kiri"                                 # 🧀 Container runtime that runs Docker images in a Linux VM
 cask "orbstack"                             # ⚡️ Fast, light, and simple way to run containers and Linux machines.
 cask "postman"
 cask "raycast"

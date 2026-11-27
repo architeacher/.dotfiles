@@ -9,12 +9,18 @@ setup() {
 
     CAPTURE="${BATS_TEST_TMPDIR}/stderr"
     LOGO="${BATS_TEST_DIRNAME}/../assets/logo.txt"
-    # Two rows, two pieces: the columns of A and B, a blank column, the column of C.
-    PIECES="${BATS_TEST_TMPDIR}/pieces.txt"
-    printf 'A  C\nAB C\n' > "${PIECES}"
-    PROGRESS_LOGO_DELAY=0
-    PROGRESS_LOGO_BLINK=0
+    # A logo of two rows and its animation: three pieces without moves. They fall in the order of
+    # their names: A is the B, B is the column of the As, C is the column of the Cs. The line under
+    # the logo is there under A and B from the start, C brings the rest of it.
+    SMALL_LOGO="${BATS_TEST_TMPDIR}/small.txt"
+    SMALL_ANIMATION="${BATS_TEST_TMPDIR}/small-animation.txt"
+    printf 'A  C\nAB C\n' > "${SMALL_LOGO}"
+    printf 'B  C\nBA C\n==CC\n' > "${SMALL_ANIMATION}"
+    # The banner logo does not wait between its frames.
+    animation_wait() { :; }
     PROGRESS_HOLD=0
+    # A fall of two or three rows then takes a frame per row, as the frames below are counted.
+    ANIMATION_GRAVITY=750
 }
 
 # Makes the module believe stderr is a 24x80 terminal.
@@ -33,40 +39,97 @@ count_cells() {
 
 # --- progress_frame ---------------------------------------------------------
 
-@test "progress_frame: the trail enters, crosses and leaves the bar" {
+@test "progress_frame: the trail ends at the head, cut at the left edge" {
+    # <head>|<the bar, # for a full cell, . for an empty one>
+    # Without a percentage the bar is empty but for the trail, wherever it is.
     local cases=(
-        "0|1"
-        "5|6"
-        "7|8"
-        "27|8"
-        "31|4"
-        "35|0"
-        "36|1"
+        "|............................"
+        "0|#..........................."
+        "3|####........................"
+        "10|.......####................."
+        "27|........................####"
     ) \
-    entry step expected
+    entry head expected bar
 
     for entry in "${cases[@]}"; do
-        IFS='|' read -r step expected <<< "${entry}"
+        IFS='|' read -r head expected <<< "${entry}"
 
-        progress_frame "${step}" "Homebrew"
-        count_cells "${REPLY}" "${PROGRESS_FULL}"
+        progress_frame 0 "Homebrew" "" "${head}"
+        bar="${REPLY#*"${PROGRESS_SPINNER[0]} "}"
+        bar="${bar%% *}"
+        bar="${bar//"${PROGRESS_FULL}"/#}"
+        bar="${bar//"${PROGRESS_EMPTY}"/.}"
 
-        [ "${REPLY}" -eq "${expected}" ] || { echo "step ${step}: ${REPLY} full cells, want ${expected}"; return 1; }
+        [ "${bar}" == "${expected}" ] || { echo "head '${head}': ${bar}"; return 1; }
+    done
+}
+
+@test "progress_rebound: three cells, fewer when the head has fewer left of the wall, at least one" {
+    # <wall>|<cells it bounces back>
+    local cases=(
+        "1|1"
+        "2|2"
+        "3|3"
+        "13|3"
+        "27|3"
+        "0|1"
+    ) \
+    entry wall expected
+
+    for entry in "${cases[@]}"; do
+        IFS='|' read -r wall expected <<< "${entry}"
+
+        progress_rebound "${wall}"
+
+        [ "${REPLY}" -eq "${expected}" ] || { echo "wall ${wall}: ${REPLY}"; return 1; }
+    done
+}
+
+@test "progress_path: the head snaps onto the wall, or goes on with its bounce from where the line before left it" {
+    # <wall>|<trail: its head + 1, + the width of the bar while it rises>|<kick>|<cells from the wall>
+    # The wall is in the fourteenth cell: off it the head bounces back three cells. A head on its way
+    # down falls the rest of its fall, one on its way up rises the rest of its bounce first. Before it
+    # shows up, kicked, or further away than its bounce, it snaps onto the wall: no frame.
+    local cases=(
+        "13|0|0|"
+        "13|0|1|"
+        "17|8|1|"
+        "13|11|0|2"
+        "13|12|0|"
+        "13|14|0|"
+        "13|41|0|2 3 3 2"
+        "13|40|0|3 3 2"
+        "13|38|0|"
+        "13|5|0|"
+        "2|1|0|1"
+        "0|0|0|"
+        "-1|5|1|"
+    ) \
+    entry wall trail kick expected
+
+    ANIMATION_GRAVITY=500
+
+    for entry in "${cases[@]}"; do
+        IFS='|' read -r wall trail kick expected <<< "${entry}"
+
+        progress_path "${wall}" "${trail}" "${kick}"
+
+        [ "${REPLY}" == "${expected}" ] || { echo "wall ${wall}, trail ${trail}, kick ${kick}: '${REPLY}'"; return 1; }
     done
 }
 
 @test "progress_frame: the bar keeps its width" {
-    local step full
+    local head full
 
-    for step in 0 9 35; do
-        progress_frame "${step}" "Homebrew"
+    for head in "" 0 10 27; do
+        progress_frame 0 "Homebrew" "" "${head}"
         count_cells "${REPLY}" "${PROGRESS_FULL}"
         full="${REPLY}"
 
-        progress_frame "${step}" "Homebrew"
+        progress_frame 0 "Homebrew" "" "${head}"
         count_cells "${REPLY}" "${PROGRESS_EMPTY}"
 
-        [ "$(( full + REPLY ))" -eq "${PROGRESS_BAR_WIDTH}" ]
+        [ "$(( full + REPLY ))" -eq "${PROGRESS_BAR_WIDTH}" ] || { echo "'${head}': ${full} + ${REPLY}"; return 1; }
     done
 }
 
@@ -79,53 +142,51 @@ count_cells() {
 }
 
 @test "progress_frame: the bar fills up to the percentage, the trail adds no cell to it, the number follows" {
-    # <step>|<percentage>|<full cells>|<what follows the bar>. Without a percentage the trail is
-    # outside the bar at step 35. With one it stays inside the filled part at every step.
+    # <head>|<percentage>|<full cells>|<what follows the bar>
+    # The trail is in the filled part: its cells are full anyway.
     local cases=(
-        "35||0| Homebrew"
-        "35|0|0|   0% Homebrew"
-        "5|0|0|   0% Homebrew"
-        "35|17|4|  17% Homebrew"
+        "||0| Homebrew"
+        "|0|0|   0% Homebrew"
+        "3|17|4|  17% Homebrew"
         "0|50|14|  50% Homebrew"
-        "5|50|14|  50% Homebrew"
-        "20|50|14|  50% Homebrew"
-        "35|50|14|  50% Homebrew"
-        "5|100|28| 100% Homebrew"
+        "13|50|14|  50% Homebrew"
+        "27|100|28| 100% Homebrew"
     ) \
-    entry step percent expected rest
+    entry head percent expected rest
 
     for entry in "${cases[@]}"; do
-        IFS='|' read -r step percent expected rest <<< "${entry}"
+        IFS='|' read -r head percent expected rest <<< "${entry}"
 
-        progress_frame "${step}" "Homebrew" "${percent}"
+        progress_frame 0 "Homebrew" "${percent}" "${head}"
         [[ "${REPLY}" == *"${rest}" ]] || { echo "${percent}%: ${REPLY}"; return 1; }
         [[ "${REPLY}" != *"%"* || -n "${percent}" ]] || { echo "a percentage without steps: ${REPLY}"; return 1; }
 
         count_cells "${REPLY}" "${PROGRESS_FULL}"
-        [ "${REPLY}" -eq "${expected}" ] || { echo "${percent}% at step ${step}: ${REPLY} full cells, want ${expected}"; return 1; }
+        [ "${REPLY}" -eq "${expected}" ] || { echo "${percent}% with '${head}': ${REPLY} full cells, want ${expected}"; return 1; }
     done
 }
 
-@test "progress_frame: the trail runs inside the filled part and ends at its edge" {
+@test "progress_frame: the trail in the colors of the trail, a cell each, from the head back, over the filled part" {
     run env LOG_COLOR="always" "${BASH}" -c "
         source '${BATS_TEST_DIRNAME}/../scripts/common.sh'
         source '${BATS_TEST_DIRNAME}/../scripts/progress.sh'
-        progress_frame 5 Homebrew 50
-        printf '%s\n' \"\${REPLY}\"
-        progress_frame 20 Homebrew 50
+        progress_frame 0 Homebrew 50 13
         printf '%s\n' \"\${REPLY}\"
         printf '%s\n' \"\${PROGRESS_SGR_TEXT}\${PROGRESS_FULL}\"
+        printf '%s\n' \"\${PROGRESS_SGR_TRAIL[0]}\${PROGRESS_FULL}\"
+        printf '%s\n' \"\${PROGRESS_SGR_TRAIL[1]}\${PROGRESS_FULL}\"
+        printf '%s\n' \"\${PROGRESS_SGR_TRAIL[2]}\${PROGRESS_FULL}\"
+        printf '%s\n' \"\${PROGRESS_SGR_TRAIL[3]}\${PROGRESS_FULL}\"
+        printf '%s\n' \"\${PROGRESS_SGR_EMPTY}\${PROGRESS_EMPTY}\"
     "
     [ "${status}" -eq 0 ]
 
-    # A cell of the filled part that the trail is not on.
-    local filled="${lines[2]}"
-
-    # 14 cells are filled. At step 5 the trail is on the first six, at step 20 it leaves over the last one.
-    count_cells "${lines[0]}" "${filled}"
-    [ "${REPLY}" -eq 8 ]
-    count_cells "${lines[1]}" "${filled}"
-    [ "${REPLY}" -eq 13 ]
+    # 14 cells are filled. The head is on the last one, at the wall, and the trail goes back to the
+    # eleventh: ten cells are left in the text color, the trail is in its colors from the tail to the
+    # head, a cell each. The empty part starts right after the head.
+    count_cells "${lines[0]}" "${lines[1]}"
+    [ "${REPLY}" -eq 10 ]
+    [[ "${lines[0]}" == *"${lines[5]}${lines[4]}${lines[3]}${lines[2]}${lines[6]}"* ]]
 }
 
 @test "progress_percent: the share of the announced steps that are done, none without steps" {
@@ -257,64 +318,124 @@ count_cells() {
     ! kill -0 "${pid}" 2> /dev/null
 }
 
-@test "progress_loop: starts at the given frame and leaves with the place of its trail" {
+@test "progress_loop: the trail shows up on the end, and the loop leaves with it" {
     local pid \
           status=0
 
-    progress_loop "Homebrew" 24 "" 20 2> "${CAPTURE}" &
+    progress_loop "Homebrew" 24 "" 0 2> "${CAPTURE}" &
     pid="$!"
     sleep 0.3
     kill "${pid}"
     wait "${pid}" || status="$?"
 
-    progress_frame 20 "Homebrew"
+    # The whole bar without a percentage: the first frame has the head in the last cell.
+    progress_frame 0 "Homebrew" "" $(( PROGRESS_BAR_WIDTH - 1 ))
     [[ "$(< "${CAPTURE}")" == *"${REPLY}"* ]]
-    # A few frames later: the place moved on from 20 and is still within one sweep of the trail.
-    [ "${status}" -gt 20 ]
-    [ "${status}" -lt "$(( PROGRESS_BAR_WIDTH + PROGRESS_TRAIL ))" ]
+    # A few frames later it is in its bounce: its head + 1, + the width of the bar while it rises.
+    [ "${status}" -gt 0 ]
+    [ $(( (status - 1) % PROGRESS_BAR_WIDTH )) -ge $(( PROGRESS_BAR_WIDTH - 1 - PROGRESS_REBOUND )) ]
 }
 
-@test "progress_halt: keeps the place of the trail, so that the next line goes on from there" {
-    # Stands in for the loop: it leaves with a place when it is ended.
+@test "progress_loop: no trail without two cells to bounce in, and none for the loop after it" {
+    local pid \
+          status=0
+
+    # 4% of the bar is a cell: the trail has nowhere to go.
+    progress_loop "Homebrew" 24 4 9 2> "${CAPTURE}" &
+    pid="$!"
+    sleep 0.2
+    kill "${pid}"
+    wait "${pid}" || status="$?"
+
+    progress_frame 0 "Homebrew" 4
+    [[ "$(< "${CAPTURE}")" == *"${REPLY}"* ]]
+    [ "${status}" -eq 0 ]
+}
+
+@test "progress_loop: goes on from the trail it is given, snaps onto the new end when kicked, and leaves with where it is" {
+    # <percentage>|<trail>|<kick>|<the head in each frame>|<the trail it leaves with>
+    # 50% fills 14 cells, 67% 18. A trail is its head + 1, + the width of the bar while it rises. It
+    # shows up on the wall, bounces back three cells, slower and slower, and falls back, faster and
+    # faster. A loop after it goes on with its bounce. Kicked at cell 7, it snaps onto the new wall
+    # and bounces there.
+    local cases=(
+        "50|0|0|13 11 10 10 11 13 11 10 10|11"
+        "50|40|0|10 10 11 13 11 10 10 11|12"
+        "67|8|1|17 15 14 14 15 17 15 14|43"
+        "4|9|1||0"
+    ) \
+    entry percent trail kick expected left heads frames drawn code
+
+    ANIMATION_GRAVITY=500
+
+    for entry in "${cases[@]}"; do
+        IFS='|' read -r percent trail kick expected left <<< "${entry}"
+        read -r -a heads <<< "${expected}"
+        frames="${#heads[@]}"
+        (( frames > 0 )) || frames=3
+        code=0
+
+        # Notes the head of each frame, and ends the loop after them with its trail, as the TERM
+        # trap would.
+        drawn="$(
+            progress_frame() {
+                [[ -z "${4:-}" ]] || printf '%s ' "${4}"
+                REPLY=""
+            }
+            sleep() {
+                count=$(( ${count:-0} + 1 ))
+                (( count < frames )) || exit "${trail}"
+            }
+            progress_loop "Homebrew" 24 "${percent}" "${trail}" "${kick}" 2> /dev/null
+        )" || code="$?"
+
+        [ "${drawn% }" == "${expected}" ] || { echo "${percent}% from ${trail}, kick ${kick}: '${drawn}'"; return 1; }
+        [ "${code}" -eq "${left}" ] || { echo "${percent}% from ${trail}, kick ${kick}: leaves with ${code}"; return 1; }
+    done
+}
+
+@test "progress_halt: keeps the trail, so that the next line goes on from there" {
+    # Stands in for the loop: it leaves with a trail when it is ended.
     ( trap 'exit 7' TERM; while :; do sleep 0.05; done ) &
     _progress_pid="$!"
     sleep 0.2
 
     progress_halt
 
-    [ "${_progress_step}" -eq 7 ]
+    [ "${_progress_trail}" -eq 7 ]
     [ -z "${_progress_pid}" ]
 }
 
-@test "progress_halt: a loop that could not report leaves the place as it was" {
+@test "progress_halt: a loop that could not report leaves the trail as it was" {
     sleep 5 &
     _progress_pid="$!"
-    _progress_step=9
+    _progress_trail=9
 
     progress_halt
 
-    [ "${_progress_step}" -eq 9 ]
+    [ "${_progress_trail}" -eq 9 ]
 }
 
-@test "progress_run: the trail goes on over the steps, it is not thrown back to the left" {
+@test "progress_run: the trail goes on over the steps, and snaps onto the new end when a step is done" {
     fake_terminal
     PROGRESS_HOLD=0.2
     progress_steps 2
 
-    # Stands in for the loop: notes the frame it starts at and leaves five frames further.
+    # Stands in for the loop: notes the trail and the kick it starts with, leaves with the trail five
+    # cells further.
     progress_loop() {
-        local first="${4}"
+        local trail="${4}"
 
-        echo "${first}" >> "${CAPTURE}"
-        trap 'exit "$(( first + 5 ))"' TERM
+        echo "${trail}/${5}" >> "${CAPTURE}"
+        trap 'exit "$(( trail + 5 ))"' TERM
         while :; do sleep 0.05; done
     }
 
     progress_run "First" sleep 0.2 2> /dev/null
     progress_run "Second" sleep 0.2 2> /dev/null
 
-    # Two loops per step: one while it runs, one with the new percentage while it is held.
-    [ "$(tr '\n' ' ' < "${CAPTURE}")" == "0 5 10 15 " ]
+    # Two loops per step: one while it runs, one with the new percentage, and a kick, while it is held.
+    [ "$(tr '\n' ' ' < "${CAPTURE}")" == "0/0 5/1 10/0 15/1 " ]
 }
 
 @test "progress_stop: safe to call twice and without a start" {
@@ -432,123 +553,66 @@ count_cells() {
     [[ "$(< "${CAPTURE}")" == *"${LOG_ESCAPE}[r"* ]]
 }
 
-# --- progress_logo_load / progress_logo_frame --------------------------------
+# --- animation_load / animation_frame --------------------------------
 
-@test "progress_logo_load: reads the rows unchanged, and the longest length" {
-    progress_logo_load "${LOGO}"
-
-    [ "${#PROGRESS_LOGO[@]}" -eq 7 ]
-    [ "${PROGRESS_LOGO_WIDTH}" -eq 58 ]
-    [ "$(printf '%s\n' "${PROGRESS_LOGO[@]}")" == "$(< "${LOGO}")" ]
-}
-
-@test "progress_logo_load: no rows from what is not a readable file" {
-    local cases=(
-        "${BATS_TEST_TMPDIR}/missing.txt"
-        "${BATS_TEST_TMPDIR}"
-    ) \
-    file
-
-    for file in "${cases[@]}"; do
-        PROGRESS_LOGO=("stale")
-        PROGRESS_LOGO_WIDTH=5
-
-        progress_logo_load "${file}"
-
-        [ "${#PROGRESS_LOGO[@]}" -eq 0 ] || { echo "${file}: rows kept"; return 1; }
-        [ "${PROGRESS_LOGO_WIDTH}" -eq 0 ]
-        [ "${#PROGRESS_LOGO_STARTS[@]}" -eq 0 ]
-    done
-}
-
-@test "progress_logo_load: cuts the logo into pieces at its blank columns" {
-    progress_logo_load "${PIECES}"
-
-    [ "${PROGRESS_LOGO_STARTS[*]}" == "0 3" ]
-    [ "${PROGRESS_LOGO_LENGTHS[*]}" == "2 1" ]
-}
-
-@test "progress_logo_load: the block logo is one piece per letter" {
+@test "progress_set_styles: the stages of a piece that fades in are its color made darker, the first one faint" {
     (( ${#PROGRESS_FULL} == 1 )) || skip "the shell counts bytes, not characters, in this locale"
 
-    progress_logo_load "${BATS_TEST_DIRNAME}/../assets/logo-blocks.txt"
+    run env LOG_COLOR="always" LOG_PALETTE="rose_pine_moon" COLORTERM="truecolor" "${BASH}" -c "
+        source '${BATS_TEST_DIRNAME}/../scripts/common.sh'
+        source '${BATS_TEST_DIRNAME}/../scripts/progress.sh'
+        printf '%s\n' \"\${PROGRESS_SGR_TRAIL[2]}\" \"\${ANIMATION_FADES[@]:6:3}\"
+    "
+    [ "${status}" -eq 0 ]
 
-    [ "${PROGRESS_LOGO_STARTS[*]}" == "0 2 7 12 16 20 22 25 30" ]
-    [ "${PROGRESS_LOGO_LENGTHS[*]}" == "1 4 4 3 3 1 2 4 4" ]
+    # The third color of the trail is blue, 62;143;176 in this palette. Its stages are at a quarter,
+    # a half and three quarters of it.
+    [ "${lines[0]}" == "${LOG_ESCAPE}[38;2;62;143;176m" ]
+    [ "${lines[1]}" == "${LOG_ESCAPE}[2;38;2;15;35;44m" ]
+    [ "${lines[2]}" == "${LOG_ESCAPE}[38;2;31;71;88m" ]
+    [ "${lines[3]}" == "${LOG_ESCAPE}[38;2;46;107;132m" ]
 }
 
-@test "progress_logo_frame: the pieces come down onto the bar, the later ones complete it, then it goes" {
-    # <frame>|<base>|<style>|<lines of the frame, joined by commas>
-    # The bar is under the first of the two pieces from the start. The second one brings its part.
-    local cases=(
-        "0|bar||,,  ▀▀▀"
-        "1|bar||  AB,,  ▀▀▀"
-        "2|bar||  A,  AB,  ▀▀▀"
-        "3|bar||  A  C,  AB,  ▀▀▀"
-        "4|bar||  A  C,  AB C,  ▀▀▀▀"
-        "4|flash||  A  C,  AB C,  ▀▀▀▀"
-        "4|none||,  A  C,  AB C"
-        "9|none||,  A  C,  AB C"
-        "4|none|<W>|,  <W>A  <W>C,  <W>AB <W>C"
-    ) \
-    entry frame base style expected
-
-    progress_logo_load "${PIECES}"
-
-    for entry in "${cases[@]}"; do
-        IFS='|' read -r frame base style expected <<< "${entry}"
-
-        progress_logo_frame "${frame}" "${base}" "${style}"
-
-        [ "${REPLY//${LOG_NEWLINE}/,}" == "${expected}," ] || { echo "frame ${frame}, ${base}: ${REPLY//${LOG_NEWLINE}/,}"; return 1; }
-    done
-}
-
-@test "progress_logo_frame: a later piece brings its part of the bar in its own color, the flash is one color" {
+@test "progress_set_styles: each piece of the logo has a color of its own, and brings its part of the line in it" {
     run env LOG_COLOR="always" "${BASH}" -c "
         source '${BATS_TEST_DIRNAME}/../scripts/common.sh'
         source '${BATS_TEST_DIRNAME}/../scripts/progress.sh'
-        progress_logo_load '${PIECES}'
-        progress_logo_frame 4 bar
+        animation_load '${SMALL_LOGO}' '${SMALL_ANIMATION}'
+        # Long after every piece rests, whatever its pace.
+        animation_frame 99 bar
         printf '%s' \"\${REPLY}\"
-        progress_logo_frame 4 flash
+        animation_frame 99 flash
         printf '%s' \"\${REPLY}\"
     "
     [ "${status}" -eq 0 ]
 
-    local reset="${LOG_ESCAPE}[0m" \
-          piece="${lines[0]##*  }" \
-          bar="${lines[2]#  }" \
+    # The lines that are not blank: the two rows of the logo and the line, then the same again.
+    local row="${lines[1]#  }" \
+          line="${lines[2]#  }" \
           flash="${lines[5]#  }"
+    local of_b="${row%%A*}" \
+          of_a="${row#*A}" \
+          of_c="${row#*B }" \
+          start="${line%%▀*}" \
+          brought="${line#*▀▀}" \
+          first="${flash%%▀*}" \
+          second="${flash#*▀▀}"
 
-    # The bar is two runs: the part from the start, then the part of piece C in the style of C.
-    [ "${bar%%▀*}" != "${bar#*"${reset}"}" ]
-    [[ "${bar#*"${reset}"}" == "${piece%%C*}▀${reset}" ]]
+    of_a="${of_a%%B*}"
+    of_c="${of_c%%C*}"
 
-    # The flash: both runs in one style, which is not the style of the part from the start.
-    local first="${flash%%▀*}" \
-          second="${flash#*"${reset}"}"
+    [[ "${row}" == "${LOG_ESCAPE}[38;"*"mA${LOG_ESCAPE}[38;"*"mB ${LOG_ESCAPE}[38;"*"mC${LOG_ESCAPE}[0m" ]]
+    [ "${of_a}" != "${of_b}" ]
+    [ "${of_b}" != "${of_c}" ]
+    [ "${of_a}" != "${of_c}" ]
 
+    # The line is two runs: the part from the start, then the part of piece c in the color of c.
+    [ "${brought%%▀*}" == "${of_c}" ]
+    [ "${start}" != "${of_c}" ]
+
+    # The flash: both parts in one color, which is not the color of the part from the start.
     [ "${first}" == "${second%%▀*}" ]
-    [ "${first}" != "${bar%%▀*}" ]
-}
-
-@test "progress_logo_frame: each piece has a color of its own" {
-    run env LOG_COLOR="always" "${BASH}" -c "
-        source '${BATS_TEST_DIRNAME}/../scripts/common.sh'
-        source '${BATS_TEST_DIRNAME}/../scripts/progress.sh'
-        progress_logo_load '${PIECES}'
-        progress_logo_frame 4 bar
-        printf '%s' \"\${REPLY}\"
-    "
-    [ "${status}" -eq 0 ]
-
-    # First line: piece A, two blank columns, piece C. Each in its color, then reset.
-    local first="${lines[0]#  }" \
-          second="${lines[0]##*  }"
-
-    [[ "${lines[0]}" == "  ${LOG_ESCAPE}[38;"*"mA${LOG_ESCAPE}[0m  ${LOG_ESCAPE}[38;"*"mC${LOG_ESCAPE}[0m" ]]
-    [ "${first%%A*}" != "${second%%C*}" ]
+    [ "${first}" != "${start}" ]
 }
 
 # --- progress_banner --------------------------------------------------------
@@ -558,7 +622,7 @@ count_cells() {
 
     {
         sed 's/^/  /' "${LOGO}"
-        printf '\n  .dotfiles Installer\n  Install Mac software\n\n'
+        printf '\n  .dotfiles Installer\n\n  Install Mac software\n\n'
     } > "${BATS_TEST_TMPDIR}/expected"
 
     cmp "${CAPTURE}" "${BATS_TEST_TMPDIR}/expected"
@@ -567,91 +631,182 @@ count_cells() {
 @test "progress_banner: headline and subtitle remain when the logo is missing" {
     progress_banner "${BATS_TEST_TMPDIR}/missing.txt" ".dotfiles Installer" "Install Mac software" 2> "${CAPTURE}"
 
-    printf '\n  .dotfiles Installer\n  Install Mac software\n\n' > "${BATS_TEST_TMPDIR}/expected"
+    printf '\n  .dotfiles Installer\n\n  Install Mac software\n\n' > "${BATS_TEST_TMPDIR}/expected"
 
     cmp "${CAPTURE}" "${BATS_TEST_TMPDIR}/expected"
 }
 
-@test "progress_banner: the first piece enters at the top, the last frame is the plain text a row lower" {
-    # The canvas is the two rows of the logo and the row of the bar.
-    local plain animated redraw="${LOG_ESCAPE}[3A${LOG_ESCAPE}[J"
+@test "progress_banner: the first piece starts at the top, the last frame is the plain text below the headroom and a row lower" {
+    # The canvas is the two rows of headroom, the two rows of the logo and the row of the line.
+    local plain animated tail redraw="${LOG_ESCAPE}[?2026h${LOG_ESCAPE}[5A${LOG_ESCAPE}[J" \
+          shown="${LOG_ESCAPE}[?2026l" \
+          blank="${LOG_NEWLINE}"
 
-    plain="$(progress_banner "${PIECES}" ".dotfiles Installer" "Install Mac software" 2>&1)"
+    plain="$(progress_banner "${SMALL_LOGO}" ".dotfiles Installer" "Install Mac software" "${SMALL_ANIMATION}" 2>&1)"
     fake_terminal
-    animated="$(progress_banner "${PIECES}" ".dotfiles Installer" "Install Mac software" 2>&1)"
+    # Room for the logo at its own size, not at twice its size.
+    progress_terminal_size() { printf '10 80\n'; }
+    # The indent of 2 the plain banner has: centering has a test of its own.
+    progress_center() { REPLY="${PROGRESS_INDENT}"; }
+    animated="$(progress_banner "${SMALL_LOGO}" ".dotfiles Installer" "Install Mac software" "${SMALL_ANIMATION}" 2>&1)"
 
-    # Before the first move back to the top: the empty canvas with the bar under the first piece.
-    # After it: the first frame.
-    [[ "${animated}" == "${LOG_NEWLINE}${LOG_NEWLINE}  ▀▀▀${LOG_NEWLINE}${redraw}"* ]]
-    [[ "${animated#*"${redraw}"}" == "  AB${LOG_NEWLINE}${LOG_NEWLINE}  ▀▀▀${LOG_NEWLINE}"* ]]
-    # After the last one: the logo in the row the bar left, so below a blank row.
-    [ "${animated##*"${redraw}"}" == "${LOG_NEWLINE}${plain}" ]
+    # Before the first move back to the top: the canvas with the part of the line that is there
+    # from the start. After it, held until it is shown: the first frame, the first piece set in the
+    # top row, at the fourth column of the terminal.
+    [[ "${animated}" == "${blank}${blank}${blank}${blank}  ▀▀${LOG_NEWLINE}${redraw}"* ]]
+    [[ "${animated#*"${redraw}"}" == "${LOG_ESCAPE}[4GB${LOG_NEWLINE}${blank}${blank}${blank}  ▀▀${LOG_NEWLINE}"* ]]
+    # After the last one: the logo in the row the line left, so below the headroom and a blank row.
+    tail="${animated##*"${redraw}"}"
+    [ "${tail/"${shown}"/}" == "${blank}${blank}${blank}${plain}" ]
 }
 
-@test "progress_banner: the pieces fall at one pace, the two flickers run at another" {
-    local slept
+@test "progress_set_styles: the rows of the logo once in place, from white through orange and the colors of its pieces back to white" {
+    # The styles of the rows from the top, in this palette: white, the orange of the logo, the pink,
+    # blue and cyan of the pieces, Claude Code's lavender and white.
+    local cases=(
+        "38;2;255;255;255"
+        "38;2;223;142;29"
+        "38;2;234;154;151"
+        "38;2;62;143;176"
+        "38;2;156;207;216"
+        "38;2;177;185;249"
+        "38;2;255;255;255"
+    ) \
+    index
 
-    fake_terminal
-    sleep() { printf 'slept %s\n' "${1}"; }
-    PROGRESS_LOGO_DELAY=0.1
-    PROGRESS_LOGO_BLINK=0.3
+    run env LOG_COLOR="always" LOG_PALETTE="rose_pine_moon" COLORTERM="truecolor" "${BASH}" -c "
+        source '${BATS_TEST_DIRNAME}/../scripts/common.sh'
+        source '${BATS_TEST_DIRNAME}/../scripts/progress.sh'
+        printf '%s\n' \"\${ANIMATION_ROW_STYLES[@]}\"
+    "
+    [ "${status}" -eq 0 ]
+    [ "${#lines[@]}" -eq "${#cases[@]}" ]
 
-    slept="$(progress_banner "${PIECES}" ".dotfiles Installer" "Install Mac software" 2> /dev/null)"
-    slept="${slept//slept 0.1/f}"
-    slept="${slept//slept 0.3/S}"
-
-    # Two pieces of two rows: three frames of falling. Then the bar flickers twice, colored and
-    # text color, and so does the logo in its row: four frames each.
-    [ "${slept//${LOG_NEWLINE}/}" == "fffSSSSSSSS" ]
+    for (( index = 0; index < ${#cases[@]}; index++ )); do
+        [ "${lines[index]}" == "${LOG_ESCAPE}[${cases[index]}m" ] ||
+            { echo "row ${index}: '${lines[index]}'"; return 1; }
+    done
 }
 
-@test "progress_logo_animate: the pieces fall, the complete bar flickers twice, then the logo does" {
-    local drawn
-
-    progress_logo_load "${PIECES}"
-    PROGRESS_SGR_TEXT="<W>"
-    # Stands in for the drawing: notes the frame, what the pieces rest on, and the style.
-    progress_logo_draw() { shift; echo "$*"; }
-
-    drawn="$(progress_logo_animate 2> /dev/null)"
-
-    [ "${drawn}" == "$(printf '%s\n' \
-        "1 bar" "2 bar" "3 bar" \
-        "4 bar" "4 flash" "4 bar" "4 flash" \
-        "4 none" "4 none <W>" "4 none" "4 none <W>")" ]
-}
-
-@test "progress_banner: the logo ends in the text color, the headline is bold" {
-    local redraw="${LOG_ESCAPE}[3A${LOG_ESCAPE}[J" \
-          logo_style \
-          title_style
+@test "progress_banner: the logo ends with a color for each row, the headline in the bright yellow of specify's tagline, in bold" {
+    local redraw="${LOG_ESCAPE}[5A${LOG_ESCAPE}[J" \
+          blank="${LOG_NEWLINE}" \
+          first_row \
+          second_row \
+          headline_style
 
     run env LOG_COLOR="always" TERM="xterm" "${BASH}" -c "
         source '${BATS_TEST_DIRNAME}/../scripts/common.sh'
         source '${BATS_TEST_DIRNAME}/../scripts/progress.sh'
         log_stderr_is_terminal() { return 0; }
-        progress_terminal_size() { printf '24 80\n'; }
-        PROGRESS_LOGO_DELAY=0
-        PROGRESS_LOGO_BLINK=0
-        printf '%s\n%s\n' \"\${PROGRESS_SGR_TEXT}\" \"\${PROGRESS_SGR_TITLE}\"
-        progress_banner '${PIECES}' '.dotfiles Installer' 'Install Mac software'
+        # Room for the logo at its own size, not at twice its size.
+        progress_terminal_size() { printf '10 80\n'; }
+        # The indent of 2: centering has a test of its own.
+        progress_center() { REPLY=\"\${PROGRESS_INDENT}\"; }
+        animation_wait() { :; }
+        printf '%s\n%s\n%s\n' \"\${PROGRESS_SGR_ROWS[0]}\" \"\${PROGRESS_SGR_ROWS[1]}\" \"\${PROGRESS_SGR_HEADLINE}\"
+        progress_banner '${SMALL_LOGO}' '.dotfiles Installer' 'Install Mac software' '${SMALL_ANIMATION}'
     "
     [ "${status}" -eq 0 ]
-    logo_style="${lines[0]}"
-    title_style="${lines[1]}"
+    first_row="${lines[0]}"
+    second_row="${lines[1]}"
+    headline_style="${lines[2]}"
 
-    [[ "${title_style}" == "${LOG_ESCAPE}[${LOG_ATTRIBUTE_BOLD};"* ]]
-    [[ "${output##*"${redraw}"}" == "${LOG_NEWLINE}  ${logo_style}A"* ]]
-    [[ "${output}" == *"  ${title_style}.dotfiles Installer${LOG_ESCAPE}[0m"* ]]
+    # The styles of the first two rows.
+    [[ "${output##*"${redraw}"}" == "${blank}${blank}${blank}  ${first_row}A  C${LOG_ESCAPE}[0m${blank}  ${second_row}AB C${LOG_ESCAPE}[0m${blank}"* ]]
+    # The terminal's own bright yellow, as Rich's bright_yellow is.
+    [ "${headline_style}" == "${LOG_ESCAPE}[${LOG_ATTRIBUTE_BOLD};93m" ]
+    [[ "${output}" == *"  ${headline_style}.dotfiles Installer${LOG_ESCAPE}[0m"* ]]
+}
+
+@test "progress_banner_scale: up to the largest size the terminal has room for, at most PROGRESS_BANNER_SCALE" {
+    # The small logo is 2 rows of 4 columns behind an indent of 2. At its own size the canvas is the
+    # two rows of headroom, its rows and the row of the line, with a row for the cursor below: 6 rows
+    # of 6 columns. At twice its size twice that canvas and a column for the shadow: 11 rows of 11.
+    # <largest scale>|<rows and columns>|<scale, none without room>
+    local cases=(
+        "2|11 11|2"
+        "2|10 11|1"
+        "2|11 10|1"
+        "2|6 6|1"
+        "2|5 6|none"
+        "2|6 5|none"
+        "1|11 11|1"
+    ) \
+    entry size expected scale
+
+    fake_terminal
+    animation_load "${SMALL_LOGO}" "${SMALL_ANIMATION}"
+
+    for entry in "${cases[@]}"; do
+        IFS='|' read -r PROGRESS_BANNER_SCALE size expected <<< "${entry}"
+        progress_terminal_size() { printf '%s\n' "${size}"; }
+        ANIMATION_SCALE=0
+        scale="none"
+
+        if progress_banner_scale "${#ANIMATION_ART[@]}"; then
+            scale="${ANIMATION_SCALE}"
+        fi
+        [ "${scale}" == "${expected}" ] || { echo "${entry}: ${scale}"; return 1; }
+    done
+}
+
+@test "progress_banner: on a terminal with room the logo plays at twice its size, centered, and ends with specify's shadow" {
+    # The canvas is twice the two rows of headroom, the row of the logo and the row of the line. Of
+    # the 80 columns the logo, 5 at twice its size with its shadow, starts after 37 blanks; the
+    # headline of 19 characters and the subtitle of 20, each centered on its own, after 30.
+    local redraw="${LOG_ESCAPE}[?2026h${LOG_ESCAPE}[8A${LOG_ESCAPE}[J" \
+          animated \
+          logo \
+          text
+
+    printf -v logo '%37s' ""
+    printf -v text '%30s' ""
+    printf '▀▀\n' > "${BATS_TEST_TMPDIR}/bar.txt"
+    fake_terminal
+
+    animated="$(progress_banner "${BATS_TEST_TMPDIR}/bar.txt" ".dotfiles Installer" "Install Mac software" 2>&1)"
+
+    [[ "${animated##*"${redraw}"}" == "${LOG_NEWLINE}"*"${logo}████╗${LOG_NEWLINE}${logo}╚═══╝${LOG_NEWLINE}"* ]]
+    [[ "${animated}" == *"${LOG_NEWLINE}${text}.dotfiles Installer${LOG_NEWLINE}${LOG_NEWLINE}${text}Install Mac software" ]]
+}
+
+@test "progress_center: the blanks that center a text on a terminal, as specify centers its banner, the indent anywhere else" {
+    # <columns>|<width>|<reach>|<blanks>: half of what the line leaves, rounded down, never so many
+    # that the reach runs past the end of the line, and none where the text is wider than the line.
+    local cases=(
+        "80|34|34|23"
+        "80|69|73|5"
+        "75|69|73|2"
+        "81|20|20|30"
+        "10|20|20|0"
+    ) \
+    entry line width reach expected
+
+    fake_terminal
+
+    for entry in "${cases[@]}"; do
+        IFS='|' read -r line width reach expected <<< "${entry}"
+        progress_terminal_size() { printf '24 %s\n' "${line}"; }
+
+        progress_center "${width}" "${reach}"
+        [ "${#REPLY}" -eq "${expected}" ] || { echo "${entry}: '${REPLY}'"; return 1; }
+        [ -z "${REPLY// /}" ] || { echo "${entry}: '${REPLY}' is not blank"; return 1; }
+    done
+
+    # Without a terminal there is no width to center in: the indent.
+    log_stderr_is_terminal() { return 1; }
+    progress_center 34
+    [ "${REPLY}" == "${PROGRESS_INDENT}" ]
 }
 
 @test "progress_banner: printed at once when the logo does not fit the terminal" {
-    # The logo is 7 rows of up to 58 columns behind an indent of 2. Below it are the row of the bar
-    # and the row the cursor rests in.
+    # The logo is 7 rows of up to 58 columns behind an indent of 2. Above it are the two rows of
+    # headroom, below it the row of the line and the row the cursor rests in.
     local cases=(
-        "9 60|yes"
-        "8 60|no"
-        "9 59|no"
+        "11 60|yes"
+        "10 60|no"
+        "11 59|no"
     ) \
     entry size animated
 
@@ -673,24 +828,38 @@ count_cells() {
 
 # --- progress_confirm -------------------------------------------------------
 
+# usage: typed <keys>  (REPLY: the characters a terminal sends for them)
+# E is Enter, X is Esc, U, D and R are the arrows up, down and to the right, u and d the arrows up and
+# down of a terminal that is left in the application mode of its keys.
+typed() {
+    REPLY="${1//E/${LOG_NEWLINE}}"
+    REPLY="${REPLY//X/${LOG_ESCAPE}}"
+    REPLY="${REPLY//U/${LOG_ESCAPE}[A}"
+    REPLY="${REPLY//D/${LOG_ESCAPE}[B}"
+    REPLY="${REPLY//R/${LOG_ESCAPE}[C}"
+    REPLY="${REPLY//u/${LOG_ESCAPE}OA}"
+    REPLY="${REPLY//d/${LOG_ESCAPE}OB}"
+}
+
 @test "progress_confirm: yes without a question when nobody can answer" {
     run progress_confirm "Choose an action:" "Install .dotfiles" "Do nothing" < /dev/null
     [ "${status}" -eq 0 ]
     [ -z "${output}" ]
 }
 
-@test "progress_confirm: shows the question and both choices, yes as the default" {
+@test "progress_confirm: shows the question and both choices, yes selected" {
     progress_interactive() { return 0; }
 
     run progress_confirm "Choose an action:" "Install .dotfiles" "Do nothing" <<< "n"
     [ "${lines[0]}" == "Choose an action:" ]
-    [ "${lines[1]}" == "  y    Install .dotfiles (default)" ]
+    [ "${lines[1]}" == "❯ y    Install .dotfiles (default)" ]
     [ "${lines[2]}" == "  n    Do nothing" ]
     [[ "${output}" != *"${LOG_ESCAPE}"* ]]
 }
 
-@test "progress_confirm: Enter and y say yes, n says no, other keys are skipped" {
-    # <keys typed, E is Enter>|<status>. No key at all is the end of the input.
+@test "progress_confirm: the arrows select, Enter takes what is selected, y says yes, n no, other keys are skipped" {
+    # <keys typed, see typed>|<status>. No key at all is the end of the input. There is no choice
+    # above the first one or below the last one to go on to.
     local cases=(
         "E|0"
         "y|0"
@@ -700,16 +869,372 @@ count_cells() {
         "xy|0"
         "xn|1"
         "|1"
+        "DE|1"
+        "UE|0"
+        "DUE|0"
+        "DDE|1"
+        "UDE|1"
+        "dE|1"
+        "duE|0"
+        "Dy|0"
+        "Un|1"
+        "D|1"
+        "RE|0"
+        "Xn|1"
+        "XE|0"
+        "XDE|1"
     ) \
     entry keys expected
 
     progress_interactive() { return 0; }
+    fake_terminal
 
     for entry in "${cases[@]}"; do
         IFS='|' read -r keys expected <<< "${entry}"
+        typed "${keys}"
 
-        run progress_confirm "Choose an action:" "Install .dotfiles" "Do nothing" \
-            < <(printf '%s' "${keys//E/${LOG_NEWLINE}}")
+        run progress_confirm "Choose an action:" "Install .dotfiles" "Do nothing" < <(printf '%s' "${REPLY}")
         [ "${status}" -eq "${expected}" ] || { echo "keys '${keys}': status ${status}, want ${expected}"; return 1; }
     done
+}
+
+@test "progress_confirm: an arrow and the key of a choice move the pointer, both choices are drawn over the ones before" {
+    local redraw="${LOG_ESCAPE}[2A${LOG_ESCAPE}[J"
+
+    progress_interactive() { return 0; }
+    fake_terminal
+    typed "DUn"
+
+    run progress_confirm "Choose an action:" "Install .dotfiles" "Do nothing" < <(printf '%s' "${REPLY}")
+    [ "${lines[3]}" == "${redraw}  y    Install .dotfiles (default)" ]
+    [ "${lines[4]}" == "❯ n    Do nothing" ]
+    [ "${lines[5]}" == "${redraw}❯ y    Install .dotfiles (default)" ]
+    [ "${lines[6]}" == "  n    Do nothing" ]
+    [ "${lines[7]}" == "${redraw}  y    Install .dotfiles (default)" ]
+    [ "${lines[8]}" == "❯ n    Do nothing" ]
+    [ "${#lines[@]}" -eq 9 ]
+}
+
+@test "progress_confirm: a terminal that cannot move the cursor skips the arrows and draws nothing over" {
+    progress_interactive() { return 0; }
+    fake_terminal
+    TERM="dumb"
+    typed "DE"
+
+    run progress_confirm "Choose an action:" "Install .dotfiles" "Do nothing" < <(printf '%s' "${REPLY}")
+    [ "${status}" -eq 0 ]
+    [[ "${output}" != *"${LOG_ESCAPE}"* ]]
+}
+
+# --- the question while it waits: a star and a glow ---------------------------
+
+@test "progress_glow: a band of three letters at full light, as on the working line of Claude Code, none beyond" {
+    # <distance>|<light in percent>
+    local cases=(
+        "-3|0"
+        "-2|0"
+        "-1|100"
+        "0|100"
+        "1|100"
+        "2|0"
+        "3|0"
+    ) \
+    entry distance light
+
+    for entry in "${cases[@]}"; do
+        IFS='|' read -r distance light <<< "${entry}"
+
+        progress_glow "${distance}"
+        [ "${REPLY}" == "${light}" ] || { echo "distance ${distance}: '${REPLY}'"; return 1; }
+    done
+}
+
+@test "progress_ask_frame: the star grows to its full shape and back in 20 frames, slower at both ends" {
+    # <frame>|<star>
+    local cases=(
+        "0|·"
+        "2|·"
+        "3|✢"
+        "4|✳"
+        "5|✶"
+        "6|✶"
+        "7|✻"
+        "8|✽"
+        "12|✽"
+        "13|✻"
+        "15|✶"
+        "16|✳"
+        "17|✢"
+        "18|·"
+        "19|·"
+        "20|·"
+        "23|✢"
+    ) \
+    entry frame star
+
+    for entry in "${cases[@]}"; do
+        IFS='|' read -r frame star <<< "${entry}"
+
+        progress_ask_frame "${frame}" "Choose an action:"
+        [ "${REPLY}" == "${star} Choose an action:" ] || { echo "frame ${frame}: '${REPLY}'"; return 1; }
+    done
+}
+
+# Stands in for the styles of a question that waits: the distance from the head of the glow each one
+# is for, . for a letter out of its reach, and (n) for frame n of a glow of the whole question.
+stand_in_ask_styles() {
+    local index
+
+    PROGRESS_SGR_GLOW=("[-3]" "[-2]" "[-1]" "[0]" "[1]" "[2]" "[3]" "[.]")
+    PROGRESS_SGR_PULSE=()
+    for (( index = 0; index < ${#PROGRESS_PULSE[@]}; index++ )); do
+        PROGRESS_SGR_PULSE[index]="(${index})"
+    done
+}
+
+@test "progress_ask_frame: the glow runs from the last letter to the first twice, then the whole question glows three times and rests" {
+    # <frame>|<the question, each run of letters behind its style, see stand_in_ask_styles>
+    # A run over 8 letters takes (8 + 2 × 3) × 2 = 28 frames. After two runs, 56 frames, the whole
+    # question glows three times, 20 frames each, and rests 4 frames: 120 frames in all.
+    local cases=(
+        "0|[.]abcdefg[3]h"
+        "1|[.]abcdefg[3]h"
+        "2|[.]abcdef[3]g[2]h"
+        "6|[.]abcd[3]e[2]f[1]g[0]h"
+        "20|[0]a[-1]b[-2]c[-3]d[.]efgh"
+        "27|[-3]a[.]bcdefgh"
+        "28|[.]abcdefg[3]h"
+        "55|[-3]a[.]bcdefgh"
+        "56|(0)abcdefgh"
+        "66|(10)abcdefgh"
+        "76|(0)abcdefgh"
+        "115|(19)abcdefgh"
+        "116|[.]abcdefgh"
+        "119|[.]abcdefgh"
+        "120|[.]abcdefg[3]h"
+    ) \
+    entry frame expected
+
+    [ "${#PROGRESS_PULSE[@]}" -eq 20 ] || { echo "a glow of the whole question is not 20 frames"; return 1; }
+    stand_in_ask_styles
+
+    for entry in "${cases[@]}"; do
+        IFS='|' read -r frame expected <<< "${entry}"
+
+        progress_ask_frame "${frame}" "abcdefgh"
+        [ "${REPLY#* }" == "${expected}" ] || { echo "frame ${frame}: '${REPLY#* }'"; return 1; }
+    done
+}
+
+@test "progress_ask_frame: the star has the color of a letter the glow is not on, also while the whole question glows" {
+    # <frame>|<star>: while the glow runs, while the whole question glows, while it rests.
+    local cases=(
+        "6|✶"
+        "66|✶"
+        "116|✳"
+    ) \
+    entry frame star
+
+    stand_in_ask_styles
+
+    for entry in "${cases[@]}"; do
+        IFS='|' read -r frame star <<< "${entry}"
+
+        progress_ask_frame "${frame}" "abcdefgh"
+        [[ "${REPLY}" == "[.]${star} "* ]] || { echo "frame ${frame}: '${REPLY}'"; return 1; }
+    done
+}
+
+@test "progress_mix: the color that share of the way to the light, in 256 colors each step of the cube, the attribute kept" {
+    # <style>|<light>|<percent>|<mixed>, each without the escape sequence around it. The fourth light
+    # is darker in a channel. In the color cube 172 is 4, 2, 0 and 188 is 4, 4, 4: halfway is 4, 3, 2.
+    local cases=(
+        "38;2;223;142;29|38;2;224;222;244|0|38;2;223;142;29"
+        "38;2;223;142;29|38;2;224;222;244|50|38;2;223;182;136"
+        "38;2;223;142;29|38;2;224;222;244|100|38;2;224;222;244"
+        "38;2;234;157;52|38;2;202;211;245|50|38;2;218;184;148"
+        "1;38;2;223;142;29|1;38;2;224;222;244|50|1;38;2;223;182;136"
+        "38;5;172|38;5;188|0|38;5;172"
+        "38;5;172|38;5;188|50|38;5;180"
+        "1;38;5;172|1;38;5;188|100|1;38;5;188"
+    ) \
+    entry style light percent mixed
+
+    for entry in "${cases[@]}"; do
+        IFS='|' read -r style light percent mixed <<< "${entry}"
+
+        progress_mix "${LOG_ESCAPE}[${style}m" "${LOG_ESCAPE}[${light}m" "${percent}"
+        [ "${REPLY}" == "${LOG_ESCAPE}[${mixed}m" ] || { echo "${entry}: '${REPLY}'"; return 1; }
+    done
+
+    # Without colors a style is empty.
+    progress_mix "" "" 50
+    [ -z "${REPLY}" ]
+}
+
+@test "progress_set_styles: a question that waits is the orange of the logo, not bold, a letter lit towards a paler orange as far as progress_glow says" {
+    # The first piece of the logo is 223;142;29 in this palette. Its full light, 40 percent of the
+    # way to the text color 224;222;244, is 223;174;115. From three letters behind the head of the
+    # glow to three ahead of it, then a letter out of its reach.
+    local cases=(
+        "223;164;89"
+        "223;167;97"
+        "223;170;106"
+        "223;174;115"
+        "223;170;106"
+        "223;167;97"
+        "223;164;89"
+        "223;142;29"
+    ) \
+    index
+
+    run env LOG_COLOR="always" LOG_PALETTE="rose_pine_moon" COLORTERM="truecolor" "${BASH}" -c "
+        source '${BATS_TEST_DIRNAME}/../scripts/common.sh'
+        source '${BATS_TEST_DIRNAME}/../scripts/progress.sh'
+        # Stands in for the shape of the glow: ten percent less for each letter from its head.
+        progress_glow() { REPLY=\$(( 100 - 10 * \${1#-} )); }
+        progress_set_styles
+        printf '%s\n' \"\${PROGRESS_SGR_TRAIL[0]}\" \"\${PROGRESS_SGR_GLOW[@]}\"
+    "
+    [ "${status}" -eq 0 ]
+    [ "${#lines[@]}" -eq "$(( ${#cases[@]} + 1 ))" ]
+
+    # A letter the glow is not on has the color of the first piece of the logo.
+    [ "${lines[0]}" == "${LOG_ESCAPE}[38;2;${cases[${#cases[@]} - 1]}m" ]
+
+    for (( index = 0; index < ${#cases[@]}; index++ )); do
+        [ "${lines[index + 1]}" == "${LOG_ESCAPE}[38;2;${cases[index]}m" ] ||
+            { echo "style ${index}: '${lines[index + 1]}'"; return 1; }
+    done
+}
+
+@test "progress_set_styles: the whole question glows from the orange of the logo to a paler orange and back, as PROGRESS_PULSE says each frame" {
+    # <light in percent>|<color>: the orange, halfway, the full light.
+    local cases=(
+        "0|223;142;29"
+        "50|223;158;72"
+        "100|223;174;115"
+    ) \
+    entry light color index found
+
+    run env LOG_COLOR="always" LOG_PALETTE="rose_pine_moon" COLORTERM="truecolor" "${BASH}" -c "
+        source '${BATS_TEST_DIRNAME}/../scripts/common.sh'
+        source '${BATS_TEST_DIRNAME}/../scripts/progress.sh'
+        printf '%s\n' \"\${PROGRESS_SGR_PULSE[@]}\"
+    "
+    [ "${status}" -eq 0 ]
+    [ "${#lines[@]}" -eq "${#PROGRESS_PULSE[@]}" ]
+    # A glow starts and ends at the orange: the next one is seen apart.
+    [ "${PROGRESS_PULSE[0]}" -eq 0 ]
+    [ "${PROGRESS_PULSE[${#PROGRESS_PULSE[@]} - 1]}" -eq 0 ]
+
+    for entry in "${cases[@]}"; do
+        IFS='|' read -r light color <<< "${entry}"
+        found=0
+
+        for (( index = 0; index < ${#PROGRESS_PULSE[@]}; index++ )); do
+            (( PROGRESS_PULSE[index] == light )) || continue
+            found=1
+            [ "${lines[index]}" == "${LOG_ESCAPE}[38;2;${color}m" ] ||
+                { echo "frame ${index}: '${lines[index]}'"; return 1; }
+        done
+
+        (( found )) || { echo "no frame at ${light} percent"; return 1; }
+    done
+}
+
+@test "progress_ask_animated: only with colors, on a terminal with a row for each line and wider than the lines" {
+    # <colors>|<TERM>|<rows and columns of the terminal>|<status>
+    # The widest line is the default choice: 34 columns, and one to spare.
+    local cases=(
+        "on|xterm|24 80|0"
+        "off|xterm|24 80|1"
+        "on|dumb|24 80|1"
+        "on|xterm|4 80|1"
+        "on|xterm|5 80|0"
+        "on|xterm|24 34|1"
+        "on|xterm|24 35|0"
+    ) \
+    entry colors size expected status
+
+    (( ${#PROGRESS_FULL} == 1 )) || skip "the shell counts bytes, not characters, in this locale"
+
+    log_stderr_is_terminal() { return 0; }
+    progress_terminal_size() { printf '%s\n' "${size}"; }
+
+    for entry in "${cases[@]}"; do
+        IFS='|' read -r colors TERM size expected <<< "${entry}"
+        LOG_SGR_RESET=""
+        [[ "${colors}" == "off" ]] || LOG_SGR_RESET="${LOG_ESCAPE}[0m"
+
+        status=0
+        progress_ask_animated "Choose an action:" "Install .dotfiles" "Do nothing" || status="$?"
+        [ "${status}" -eq "${expected}" ] || { echo "${entry}: status ${status}"; return 1; }
+    done
+}
+
+@test "progress_ask_loop: draws the frames on the row of the question, the cursor back where it was" {
+    local pid drawn later tries
+
+    # Three frames later the star has its next shape.
+    progress_ask_frame 3 "Choose an action:"
+    later=$'\r'"${REPLY}${LOG_ESCAPE}[K${LOG_ESCAPE}8"
+
+    progress_ask_loop "Choose an action:" 2> "${CAPTURE}" &
+    pid="$!"
+    # Until that frame is drawn, five seconds at most: a busy machine draws later.
+    for (( tries = 0; tries < 50; tries++ )); do
+        [[ "$(< "${CAPTURE}")" != *"${later}"* ]] || break
+        sleep 0.1
+    done
+    kill "${pid}"
+    wait "${pid}" || true
+
+    drawn="$(< "${CAPTURE}")"
+
+    progress_ask_frame 0 "Choose an action:"
+    [[ "${drawn}" == "${LOG_ESCAPE}7${LOG_ESCAPE}[4A"$'\r'"${REPLY}${LOG_ESCAPE}[K${LOG_ESCAPE}8"* ]]
+    [[ "${drawn}" == *"${later}"* ]]
+}
+
+@test "progress_confirm: the question is animated while it waits, not while the choices are drawn, and ends as it is without" {
+    local asked="${LOG_ESCAPE}7${LOG_ESCAPE}[4A"$'\r'"Choose an action:${LOG_ESCAPE}[0m${LOG_ESCAPE}[K${LOG_ESCAPE}8" \
+          status=0 \
+          drawn
+
+    (( ${#PROGRESS_FULL} == 1 )) || skip "the shell counts bytes, not characters, in this locale"
+
+    progress_interactive() { return 0; }
+    fake_terminal
+    # Colors are on: the glow is one.
+    LOG_SGR_RESET="${LOG_ESCAPE}[0m"
+    # Stands in for the loop: notes that it draws, until it is ended. It ends on its own after five
+    # seconds: a loop that is left behind then fails the test instead of holding it.
+    progress_ask_loop() {
+        local tick
+
+        trap 'exit 0' TERM
+
+        for (( tick = 0; tick < 100; tick++ )); do
+            printf 'glow|' >&2
+            sleep 0.05
+        done
+    }
+    # Stands in for the choices: notes whether the question is animated while they are drawn.
+    progress_choices() { printf 'choices:%s|' "${_progress_ask_pid:+animated}" >&2; }
+    typed "Dn"
+
+    # The keys come late: the question is animated for a moment first.
+    progress_confirm "Choose an action:" "Install .dotfiles" "Do nothing" \
+        < <(sleep 0.3; printf '%s' "${REPLY}") 2> "${CAPTURE}" || status="$?"
+    drawn="$(< "${CAPTURE}")"
+
+    [ "${status}" -eq 1 ]
+    [[ "${drawn}" == *"glow|"* ]]
+    [[ "${drawn}" != *"choices:animated"* ]]
+    # The last that is drawn: the question as it is without the animation. The blank line after it
+    # ends the capture, and is not read with it.
+    [[ "${drawn}" == *"${asked}" ]]
+    [ -z "${_progress_ask_pid}" ]
+    [ -z "$(jobs -p)" ]
 }

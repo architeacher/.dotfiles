@@ -130,6 +130,7 @@ Every code has at least one example in a shared error file. This table is the ba
 | 429 | `rate-limit-exceeded` | Too Many Requests | Rate limit exceeded | `Retry-After`, `RateLimit-*` | `rate-limit.yaml` |
 | 500 | `internal-error` | Internal Server Error | Unexpected failure: a defect, never a dependency outage. Generic `detail`. | | `server-error.yaml` |
 | 503 | `service-unavailable`, `signature-service-unavailable` | Service Unavailable, Signature Service Unavailable | Dependency down, overload, or maintenance; signing keys unavailable or policy in reject-all mode. Declared on every operation. | `Retry-After` | `service-unavailable.yaml` |
+| 504 | `gateway-timeout` | Gateway Timeout | An upstream call ran past its deadline; the outcome is unknown. Generic `detail`. Declared on every resource operation. | | `gateway-timeout.yaml` |
 
 400 versus 422: the request is 400 when the server could not interpret an input (syntax, header shape,
 query or path parse, including a non-UUID `widgetId`). It is 422 when every input parsed and the body still

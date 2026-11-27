@@ -1,0 +1,98 @@
+     D       I   KK M O
+  CCCD FFGG III  K  L O  RRRQ UUUU
+  BCCD EFFG  H  JJJ L O  RRRQ TTTT
+A BBBD EEEG  HH  J  L NN PPPP SSSS
+================JJJJLLNNNPPPPPSSSS
+
+# The rows above cut the logo into pieces: each letter names the piece that the cell at its place
+# belongs to, and the last row is the line under the logo: the part of a piece is there a frame
+# before the piece shows. The pieces come in the order A to Z. A cell under any other mark belongs
+# to no piece and is there from the start.
+#
+# The lines below say what a piece does before it falls: its letter, then the icons, in the order
+# things happen. Each move takes a frame, and a number after a move repeats it.
+#
+#   ←  →  a column to the left, to the right     ~       slow motion: the scene slows down, up
+#   ↑  ↓  a row up, down                                 to 4 times as slow; ~2 up to twice
+#   ↖ ↗ ↘ ↙  a column and a row at once          ░       fades in
+#   ⟳  ⟲  a quarter turn clockwise, counter-     @0.72   shows up 0.72 s after the start
+#         clockwise; ⟳½ ⟲½ an eighth turn        ⤢2      starts twice as big, shrinks as it
+#   [ ]   the moves in it at once, in one                comes down
+#         frame: [↙⟲] slides and turns           ⇅½      bounces half a row when it lands
+#   ·     wait a frame, at the top, or on the    ↷  ↶    rolls a column to the right, to the left
+#         floor after a ⇅, ↷ or ↶                        on the floor once it lands
+#
+# A piece starts where its moves lead back to, so after the last one it is upright above its
+# place. Then it falls, faster and faster, and once it lands it bounces, rolls and waits as its ⇅,
+# ↷, ↶ and · say, one after the other. It rests in its place, so its rolls bring it back there. The
+# wait is a middle dot, Option-Shift-9 on a US Mac keyboard: a full stop is no icon. Without
+# moves it falls straight down. A time counts in frames of 30 ms of the scene, which last 27 ms on
+# the screen, and longer in slow motion. A piece without @ shows up as the one ahead of it rests.
+# The times below let a piece show up while the one ahead of it falls its last rows, and fall onto
+# it only once it is close to its place. A piece that starts bigger is drawn in front of the others
+# while it shrinks, centered over its columns.
+#
+# "make test" fails when a piece meets another one or leaves the columns of the logo, when the
+# start times do not follow the letters, when a move comes after a ⇅, ↷ or ↶ on its line, or when a
+# line has a character that is no icon: it would be skipped.
+
+# The pieces that land on the floor, the line under the logo, bounce half a row, all but D and G,
+# the right sides of the d and the o. The dot of the i, M, bounces a row, and the period, A, three
+# times like a ball. I, K and O come a frame later than the others would: they land on a piece that
+# bounces, and both would want the same cell of the terminal, each with half of it.
+
+# The word slows down toward its middle and speeds up again, like a bell: the . and the s without
+# slow motion of their own, then the d and the e, the o and the l, the t and the i, each pair about
+# as fast, and the f by far the slowest, ~14 and ~10. Slow motion slows the whole scene while a
+# piece is in the air, so a letter that falls while the one before it still slows the scene needs
+# less of its own: the i ~3 to match the t's ~5, the l ~2 to match the o's ~3, and of the e only Q
+# and R ~2. The i comes two frames after K, the top of the f: sooner, the f would slow it too much.
+
+# .: A falls straight down and starts twice as big. It bounces like a ball, lower each time, and
+# rolls a column to the right each time it lands, ↷. After its last bounce it rolls back home, a
+# column every other frame: ↶ and a wait on the floor, ·.
+A  @0.00  ⤢2  ↷ ⇅2 ↷ ⇅1 ↷ ⇅½ ↶ ·3 ↶ ·2 ↶
+
+# d: it comes as the . rolls home, through the columns of B: B lands as A rests. C, its upper part,
+# falls straight down.
+B  @0.63  ~2   ←2  ⇅½
+C  @0.81  ~2
+D  @0.81  ~2   ←
+
+# o: E has no start time: it shows up once D, the last part of the d, rests. F, its upper left
+# part, falls straight down.
+E  ~3   → ⟳  ⇅½
+F  @1.14  ~3
+G  @1.17  ~3   ←2 ⟳
+
+# Of the parts of t, f, i and l only M, the dot of the i, N, the foot of the l, and I fade in.
+# t: I is a +, its crossbar with the tip of the stem above and below it, H the stem and the foot. I
+# slides down a long hill from the right, all at once: a column to the left and an eighth turn each
+# frame, so that it spins, a + and an × by turns, and a row down twice, while it fades in and
+# shrinks to its size. It shows up right after H and comes to its place once H rests.
+H  @1.29  ~5   → ⟳ →  ⇅½
+I  @1.32  ~5 ░ ⤢1½  [←⟲½]6 [↙⟲½] [←⟲½]6 [↙⟲½]
+
+# f
+J  @1.71  ~14  ←2 ⟳ ←  ⇅½
+K  @1.92  ~10  → ⟲ →
+
+# i: M, its dot, slides in from the left over the f: it shows up once K, the top of the f, falls
+# out of the row M slides along.
+L  @1.98  ~3   ←2 ⟳  ⇅½
+M  @2.10  ~3 ░ →3  ⇅1
+
+# l
+N  @2.10  ~2 ░ ←3  ⇅½
+O  @2.28  ~2   ←2 ⟳
+
+# e: P is its dash, Q its right edge, R its left part. P comes from the right: on the left it
+# would meet O, the upright of the l, that lies at the top as P shows up.
+P  @2.34  ←2  ⇅½
+Q  @2.46  ~2   ←2
+R  @2.52  ~2   →2
+
+# s: S, T and U, its rows from the bottom, fall straight down and start twice as big.
+S  @2.61  ⤢2  ⇅½
+T  @2.73  ⤢2
+U  @2.85  ⤢2

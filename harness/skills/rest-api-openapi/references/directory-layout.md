@@ -38,7 +38,7 @@ docs/contracts/openapi/
         │       │   │   conflict.yaml, precondition-failed.yaml, content-too-large.yaml,
         │       │   │   unsupported-media-type.yaml, unprocessable-entity.yaml,
         │       │   │   precondition-required.yaml (428, opt-in per resource), rate-limit.yaml,
-        │       │   │   server-error.yaml, service-unavailable.yaml
+        │       │   │   server-error.yaml, service-unavailable.yaml, gateway-timeout.yaml
         │       │   └── entities/problem.yaml   # Problem, Violation
         │       └── system/             # liveness/readiness/health responses
         │           ├── entities/       # Liveness, Readiness, Health, DependencyCheck

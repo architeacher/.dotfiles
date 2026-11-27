@@ -16,7 +16,7 @@ Please follow these instructions to set up your Mac.
 
 1. Run the following command to download the .dotfiles repo
    ```bash
-   curl https://raw.githubusercontent.com/architeacher/.dotfiles/HEAD/scripts/download.sh | bash
+   curl -fsSL https://raw.githubusercontent.com/architeacher/.dotfiles/HEAD/scripts/download.sh | bash
    ```
     The script might be failing due to the missing command line developer tools installation, so please install it first, then run the script again.
 

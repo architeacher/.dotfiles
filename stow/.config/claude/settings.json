@@ -3,7 +3,7 @@
   "syncClaudeAiSkills": false,
   "skillListingBudgetFraction": 0.03,
   "env": {
-    "CLAUDE_CODE_USE_ANTHROPIC_AWS": "false",
+    "CLAUDE_CODE_USE_ANTHROPIC_AWS": "true",
     "AWS_PROFILE": "Claude",
     "ENABLE_TOOL_SEARCH": "true",
     "CLAUDE_CODE_ENABLE_AWAY_SUMMARY": "true",
@@ -189,12 +189,7 @@
           },
           {
             "type": "command",
-            "command": "[[ \"${CLAUDE_QUIET}\" = \"true\" ]] && exit 0; say -v Albert \"Claude needs your attention on $(basename \"${CLAUDE_PROJECT_DIR}\") project\" </dev/null;",
-            "async": true
-          },
-          {
-            "type": "command",
-            "command": "[[ \"${CLAUDE_QUIET}\" = \"true\" ]] && exit 0; jq -r '.message // \"Attention is needed.\"' | curl -s -d @- https://ntfy.sh/architeacher-Claude",
+            "command": "[[ \"${CLAUDE_QUIET}\" = \"true\" ]] && exit 0; jq -r '.message // \"Claude needs your attention on $(basename \"${CLAUDE_PROJECT_DIR}\") project.\"' | curl -s -d @- https://ntfy.sh/architeacher-Claude",
             "async": true
           }
         ]
@@ -373,7 +368,13 @@
   },
   "spinnerTipsEnabled": true,
   "modelSettings": {
-    "opus": {}
+    "opus": {},
+    "claude-fable-5-2": {
+      "effortLevel": "max"
+    },
+    "claude-opus-5-5": {
+      "effortLevel": "max"
+    }
   },
   "pluginConfigs": {
     "ponytail@ponytail": {

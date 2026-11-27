@@ -18,13 +18,14 @@ All notable changes to this repository. Format: [Keep a Changelog](https://keepa
   one. The ruleset rejects `Authorization`, `Accept` and `Content-Type` header parameters (OpenAPI 3.0.3
   ignores them), a version segment in a path, an operation without its own `security`, an undeclared tag and a
   `POST`, `PUT` or `PATCH` that misses a status of the matrix; a duplicate example key fails the bundle.
-  Contract rules worth knowing: `503` with `Retry-After` on every operation and `500` for defects only; `403`
+  Contract rules worth knowing: `503` with `Retry-After` on every operation and `500` for defects only; `504`
+  without `Retry-After` on every resource operation, for an upstream call that ran past its deadline; `403`
   opt-in for an operation restricted by scope, role or ownership; only a successful outcome is stored under an
   idempotency key; cursor mode omits the totals; the URL selects the version, `API-Version` only asserts it, and
   a breaking change starts a new `v<N+1>` tree. `tests/rest_api_openapi.bats` (15 tests) builds a contract from
   the endpoint template's own YAML blocks over the scaffold in `tests/fixtures/rest-api-openapi/`: ten
   structural tests need only `rg`, among them one that holds the template to the status matrix; five run the
-  ruleset with `@redocly/cli` (checked with 2.78.0: lint clean, both bundles written, seven seeded violations
+  ruleset with `@redocly/cli` (checked with 2.78.0: lint clean, both bundles written, eight seeded violations
   fail) and are skipped when no `redocly` binary is on `PATH` or in `REDOCLY_BIN`.
 
 - **Delegation harness** (`harness/skills/delegation/`): the `delegate` skill keeps the Claude Code session as
