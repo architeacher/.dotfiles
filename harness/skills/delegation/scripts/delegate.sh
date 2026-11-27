@@ -2,7 +2,7 @@
 # Dispatches one bounded task to an executor model and prints a report for the
 # orchestrator to validate. See ../SKILL.md for the loop.
 #
-# Self-contained on purpose: it runs from ~/.config/claude/skills/delegation/,
+# Self-contained on purpose: it runs from a stowed skills/delegation/ symlink,
 # outside the dotfiles repository, so scripts/common.sh is not available.
 #
 # Usage: delegate.sh [options] [--] <task...>

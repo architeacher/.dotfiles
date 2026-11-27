@@ -1,0 +1,6 @@
+name: code-reviewer
+description: Read-only code review specialist. Reviews a diff, branch, or MR/PR for correctness, security, and standards compliance. Dispatched by the code-review skill; call directly only for a single-Focus review.
+tools: Read, Grep, Glob, Bash
+disallowedTools: Edit, Write, NotebookEdit
+model: opus
+effort: max

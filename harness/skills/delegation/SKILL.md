@@ -117,7 +117,7 @@ The decision stays here. The executor's answer is one more input, not a verdict.
 ### 2. Dispatch
 
 ```bash
-bash "${CLAUDE_CONFIG_DIR:-$HOME/.config/claude}/skills/delegation/scripts/delegate.sh" - < spec.md
+bash "${HARNESS_DIR:-$HOME/.dotfiles/harness}/skills/delegation/scripts/delegate.sh" - < spec.md
 ```
 
 Run it as a background command (`run_in_background` on the Bash call) unless the task is done in a

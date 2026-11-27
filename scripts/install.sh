@@ -262,6 +262,12 @@ refuse_adopting_over_links() {
     [[ "${blocked}" -eq 0 ]]
 }
 
+build_agents() {
+    log_info "Generating harness agent definitions."
+
+    run_cmd bash "$(dirname "${BASH_SOURCE[0]}")/agents.sh" build
+}
+
 stow_config() {
     local dir="${1:-./stow/config}"
 
@@ -517,6 +523,8 @@ install() {
 
     progress_run "Homebrew" install_home_brew
     progress_run "Homebrew packages" install_home_brew_deps "./stow/.config/homebrew"
+
+    progress_run "Agents" build_agents
 
     # Stowing is necessary here, for the bat theme config file.
     progress_run "Stow" stow_config "./stow"

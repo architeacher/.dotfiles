@@ -39,12 +39,16 @@ sel-install: ## to select and run a function from an installation file; prompts 
 	scripts/sel-install.sh
 
 .PHONY: stow
-stow: ## to stow files under stow directory.
+stow: agents ## to stow files under stow directory.
 	. scripts/install.sh && refuse_adopting_over_links stow && stow -v --adopt stow
 
 .PHONY: unstow
 unstow: ## to un-stow files under stow directory.
 	stow -D stow
+
+.PHONY: agents
+agents: ## generate harness agent files from harness/agents/src/
+	bash scripts/agents.sh build
 
 .PHONY: test
 test: ## to run every test suite under tests/

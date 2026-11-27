@@ -17,6 +17,7 @@ export XDG_DATA_HOME
 # +----------+
 
 export DOTFILES="${HOME}/.dotfiles"
+export HARNESS_DIR="${DOTFILES}/harness"
 
 # +----------+
 # | LANGUAGE |

@@ -1,0 +1,18 @@
+{
+  "sound-alerts": {
+    "PreInvocation": [
+      {
+        "type": "command",
+        "command": "./hooks/notify.sh pre-invocation",
+        "timeout": 5
+      }
+    ],
+    "Stop": [
+      {
+        "type": "command",
+        "command": "./hooks/notify.sh stop",
+        "timeout": 5
+      }
+    ]
+  }
+}

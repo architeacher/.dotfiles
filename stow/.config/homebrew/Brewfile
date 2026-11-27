@@ -143,6 +143,7 @@ brew "pi-coding-agent"                      # AI agent toolkit
 brew "specify"                              # 💫 A toolkit to help you get started with Spec-Driven Development.
 brew "tuios"                                # Terminal UI OS (Terminal Multiplexer)
 
+cask "antigravity-cli"                      # 🤖 Terminal interface for Antigravity agents
 cask "chatgpt"                              # 🤖 💬GPT.
 cask "claude"                               # 🤖 Claude.
 cask "claude-code"                          # 🤖 Claude code.

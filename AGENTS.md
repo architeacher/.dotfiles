@@ -14,6 +14,7 @@ make .envrc             # Create environment file from template
 make install            # Run full installation
 make stow               # Symlink configs to home directory
 make unstow             # Remove symlinks
+make agents             # Generate harness/agents/<harness>/<agent>.md from src/
 make sel-install        # Interactive function selector (fzf)
 make test               # Run every bats suite under tests/
 make stats              # Code statistics with tokei
@@ -50,7 +51,9 @@ See [docs/architecture.md](docs/architecture.md) for the secrets and backup flow
 
 - `stow/` - Symlink farm (deployed to ~/ via GNU Stow)
   - `.config/` - XDG config directory (28+ tools: git, zsh, nvim, tmux, etc.)
-  - `.config/claude/` - Claude Code user-wide config
+  - `.config/claude/` - Claude Code user-wide config (`status_line.sh` is dual-compatible with Antigravity CLI)
+  - `.config/gemini/` - Antigravity XDG config (`AGENTS.md`, `agents`/`skills` symlinks into `harness/`, `hooks.json`, `hooks/notify.sh`)
+  - `.gemini/` - Antigravity home symlinks (`AGENTS.md` and `config/{agents,skills,hooks,hooks.json}` pointing into `.config/gemini/`)
   - `.local/` - User data (nvim, mkcert, delta)
   - `.ssh/` - SSH configuration
 - `scripts/` - Installation and setup scripts
@@ -60,6 +63,7 @@ See [docs/architecture.md](docs/architecture.md) for the secrets and backup flow
   - `progress.sh` - Terminal UI for `install.sh`: banner with the block logo (`assets/logo-blocks.txt`), centered with its headline and subtitle on a terminal (`progress_center`), played by `animation/` from `assets/logo-animation.txt`, at twice its size with specify's shadow on a terminal with room (`progress_banner_scale`, `PROGRESS_BANNER_SCALE=1` keeps its own size), yes or no question (`progress_confirm`: the arrows and Enter, or y and n; while it waits it is in the orange of the logo, a star in that color changes its shape in front of it, a glow runs over its letters from the last to the first twice, shaped by `progress_glow`, then the whole question glows three times, `PROGRESS_PULSE`), progress line pinned to the bottom row with the percentage of the steps done (`progress_steps_of <function>`, `progress_run <label> <command>`) and a trail held on the end of the done part as by a magnet, bouncing three cells off it (`progress_path`); animated only when stderr is a terminal
   - `animation/` - Self-contained animation framework (no `logger.sh`, no `progress.sh`; a client sets the styles): `animation.sh` sources `scene` (loads the art and the scene file: a map of the pieces, named `A`-`Z`, and a line of icons per piece), `sprite` (shapes turned in eighths, an eighth tilted 45°, half rows, scale), `timeline` (moves, several in a frame with `[ ]` or a diagonal, gravity, bounces, rolls, scale, start times, slow motion), `render` (frames, fade, synchronized output, twice the size with `ANIMATION_SCALE` and specify's shadow, the art at the end a style for each row, `ANIMATION_ROW_STYLES`), `clock` (waits, playback). Run on its own it plays a scene, at twice its size with a third argument `2`: `bash scripts/animation/animation.sh assets/logo-blocks.txt assets/logo-animation.txt`. ShellCheck it as one: `shellcheck -x scripts/animation/animation.sh`
   - `macos.sh` - macOS system defaults
+  - `agents.sh` - Generates `harness/agents/<harness>/<agent>.md` from shared `src/<agent>/body.md` and per-harness `.yaml` frontmatter (`build` / `check`)
   - `secrets.sh` - sops encrypt/decrypt for `private/`, enables the guard
   - `backup.sh` - Key backup entry point; modules in `backup/` (`common`, `gpg`, `age`, `yubikey`, `ssh`, `verify`, `pack`)
 - `build/mk/` - Makefile system (`Makefile` at the root is a symlink to `build/mk/Makefile`)
@@ -68,7 +72,8 @@ See [docs/architecture.md](docs/architecture.md) for the secrets and backup flow
   - `config/settings.mk` - Colors and variables
 - `build/docker/` - Throwaway `bash:3.2` image for `docker-extract`
 - `tests/` - bats suites (`animation.bats` plays every frame of the logo and fails when a piece hides another one); test doubles in `tests/mocks/` (`mocks/backup/` fakes age, the YubiKey plugin and gpg; `mocks/{pi,opencode,codex,claude,tuios}` fake the delegation executors and tuios); `tests/fixtures/rest-api-openapi/` is the scaffold the REST API skill's endpoint template is laid over (its lint and bundle tests need a `redocly` binary on `PATH` or in `REDOCLY_BIN`, and are skipped without one)
-- `harness/` - `agents/`, `skills/` and `recipes/` for coding harnesses; `stow/.config/claude/{agents,recipes,skills}` link into it
+- `harness/` - `agents/src/`, `skills/`, `recipes/` and `antigravity/` for coding harnesses; `agents/src/<agent>/{body.md,<harness>.yaml}` is the single tracked source of truth rendered into git-ignored `agents/<harness>/<agent>.md` by `make agents` (also run by `make stow` and `make install`), and both `stow/.config/claude/` and `stow/.config/gemini/` symlink `agents` and `skills` into it
+  - `antigravity/settings.json.dist` - Antigravity CLI `settings.json` template (permissions, sandbox network allowlist, status line, UI prefs); kept outside `stow/.gemini/antigravity-cli/` because the CLI sparsely rewrites `settings.json` at mode `0600`
   - `skills/delegation/` - orchestrator/executor loop: `SKILL.md`, `executor-prompt.md`, `scripts/delegate.sh` (self-contained: it runs from the stowed symlink, outside this repo, so it does not source `scripts/common.sh`)
   - `skills/rest-api-openapi/` - spec-first REST API design for any project that keeps its contract under `docs/contracts/openapi`: `SKILL.md`, `references/` (layout, endpoint template, status codes, headers, errors, media types, pagination, toolchain), `assets/` (generic redocly ruleset, project config and profile templates a project installs)
 - `docs/` - `CHANGELOG.md`, `architecture.md`
