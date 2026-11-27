@@ -8,6 +8,7 @@ setup() {
     ln -s "${BATS_TEST_DIRNAME}/../scripts/common.sh" "${TEST_DIR}/common.sh"
     ln -s "${BATS_TEST_DIRNAME}/../scripts/logger.sh" "${TEST_DIR}/logger.sh"
     ln -s "${BATS_TEST_DIRNAME}/../scripts/progress.sh" "${TEST_DIR}/progress.sh"
+    ln -s "${BATS_TEST_DIRNAME}/../scripts/animation" "${TEST_DIR}/animation"
 
     # Mocks first on PATH, so fake brew/git/stow win over real ones.
     PATH="${BATS_TEST_DIRNAME}/mocks:${PATH}"
@@ -380,6 +381,59 @@ SCRIPT
     [[ "${output}" == *"already installed"* ]]
 }
 
+# Under dry run the installer is neither downloaded nor printed: only the commands are named.
+@test "install_home_brew: dry run names the download, fetches and prints none of it" {
+    DRY_RUN="true"
+    FORCE_REINSTALL="true"
+
+    # Stands in for curl: a call shows in the output, and so would the text it hands out.
+    curl() {
+        printf 'curl called\n' >&2
+        printf 'echo "installer text"\n'
+    }
+
+    run install_home_brew
+    [ "${status}" -eq 0 ]
+    [[ "${output}" != *"curl called"* ]]
+    [[ "${output}" != *"installer text"* ]]
+    [[ "${output}" == *"DRY RUN: curl -fsSL https://"* ]]
+}
+
+@test "install_home_brew: runs what it downloads, stops when the download fails" {
+    # curl exit status (22: curl -f on an HTTP error)|expected status|in the output|not in the output
+    local cases=(
+        "0|0|installer ran|Failed to download"
+        "22|1|Failed to download Homebrew installer.|installer ran"
+    ) \
+        entry \
+        curl_status \
+        expected_status \
+        present \
+        absent
+
+    DRY_RUN="false"
+    FORCE_REINSTALL="true"
+
+    # Stands in for curl: hands out a one-line installer and ends with the status of the case.
+    curl() {
+        printf 'echo "installer ran"\n'
+
+        return "${curl_status}"
+    }
+
+    # Stands in for sudo: the step ends with a chmod under the Homebrew prefix.
+    sudo() { :; }
+
+    for entry in "${cases[@]}"; do
+        IFS='|' read -r curl_status expected_status present absent <<< "${entry}"
+
+        run install_home_brew
+        [ "${status}" -eq "${expected_status}" ]
+        [[ "${output}" == *"${present}"* ]]
+        [[ "${output}" != *"${absent}"* ]]
+    done
+}
+
 @test "install_home_brew_deps: dry run logs bundle command, no real brew call" {
     DRY_RUN="true"
     FORCE_REINSTALL="false"
@@ -408,6 +462,54 @@ SCRIPT
     target="${TEST_DIR}/new-theme"
     run install_theme "https://example.com/theme.git" "${target}"
     [[ "${output}" == *"DRY RUN: git clone"* ]]
+}
+
+# Under dry run nothing was cloned: there is nothing to list and nothing to put in place.
+@test "install_theme: dry run lists no clone and creates no target dir" {
+    DRY_RUN="true"
+    target="${TEST_DIR}/new-theme"
+
+    # Stands in for fd: a call shows in the output, whatever fd itself would print.
+    fd() { printf 'fd called\n' >&2; }
+
+    run install_theme "https://example.com/theme.git" "${target}"
+    [ "${status}" -eq 0 ]
+    [[ "${output}" != *"fd called"* ]]
+    [ ! -e "${target}" ]
+}
+
+@test "sync_theme: puts the theme files in place, leaves the repository's own files behind" {
+    # file in the clone|1 when it belongs in the target
+    local cases=(
+        "frappe.ini|1"
+        "nested/mocha.ini|1"
+        "README.md|0"
+        "LICENSE|0"
+        ".gitignore|0"
+        "assets/preview.png|0"
+    ) \
+        entry \
+        file \
+        source_dir="${TEST_DIR}/clone/themes" \
+        target="${TEST_DIR}/synced"
+
+    for entry in "${cases[@]}"; do
+        file="${source_dir}/${entry%%|*}"
+        mkdir -p "${file%/*}"
+        touch "${file}"
+    done
+
+    run sync_theme "${source_dir}" "${target}"
+    [ "${status}" -eq 0 ]
+
+    for entry in "${cases[@]}"; do
+        file="${target}/${entry%%|*}"
+
+        case "${entry#*|}" in
+            1) [ -f "${file}" ] ;;
+            0) [ ! -e "${file}" ] ;;
+        esac
+    done
 }
 
 # --- stow_config ------------------------------------------------------------
@@ -718,6 +820,19 @@ run_ssh_installer() {
     # A missing logo would make the pattern below match anything.
     [ -s assets/logo-blocks.txt ]
     [[ "${output}" == *"$(sed 's/^/  /' assets/logo-blocks.txt)"* ]]
+}
+
+@test "prepare: hands the banner the logo and the map of its pieces" {
+    DRY_RUN="false"
+    touch "${TEST_DIR}/.envrc"
+    cd "${BATS_TEST_DIRNAME}/.."
+    # Stands in for the banner: notes the two files when both are there. Without the map the logo
+    # would still be shown, but nothing of it would fall.
+    progress_banner() { [[ ! -s "${1}" || ! -s "${4:-}" ]] || echo "banner: ${1} ${4}"; }
+
+    run prepare -e "${TEST_DIR}/.envrc" -n
+    [ "${status}" -eq 0 ]
+    [[ "${output}" == *"banner: ./assets/logo-blocks.txt ./assets/logo-animation.txt"* ]]
 }
 
 @test "prepare: with -f style typo still uses default ENV_FILE" {

@@ -103,7 +103,7 @@ brew "zoxide"                               # 🤓 A smarter cd command.
 # Security
 brew "age"                                  # 👴 A modern and secure file encryption tool.
 brew "age-plugin-yubikey"                   # Plugin for encrypting files with age and PIV tokens such as YubiKeys.
-brew "gitleaks"                             # Audit git repos for secrets
+brew "betterleaks"                          # Secrets scanner built for configurability and speed
 brew "nmap"                                 # 🕵️‍♂️ A port scanning utility for large networks.
 brew "sops"                                 # Editor of encrypted files.
 brew "trivy"                                # 🕵🏻‍♂️ A security scanner for vulnerabilities, misconfigurations, secrets.
@@ -128,7 +128,7 @@ cask "caffeine"                             # ☕️ Prevents the system from go
 cask "coderabbit"                           # 🐰
 cask "handy"                                # ✋ A speech-to-text application.
 cask "jetbrains-toolbox"
-cask "orbstack"                             # ⚡️ Fast, light, and simple way to run containers and Linux machines.
+cask "kiri"                                 # 🧀 Container runtime that runs Docker images in a Linux VM
 cask "postman"
 cask "raycast"
 cask "rectangle"
@@ -150,6 +150,7 @@ cask "codex"                                # 🤖 Open AI codex.
 
 # Terminals
 cask "ghostty"                              # 👻 An ultra fast terminal emulator.
+cask "rex-app"                              # Terminal multiplexer with persistent sessions
 
 # Fonts - Nerd fonts for the terminal - https://www.nerdfonts.com/
 cask "font-annotationmono-nerd-font"        # AnnotationM Nerd Font
@@ -165,7 +166,7 @@ cask "font-source-code-pro"
 
 # Web Browsers
 cask "brave-browser"
-cask "thebrowsercompany-dia"
+cask "thebrowsercompany-dia"                # ⚡️Fast browser with AI.
 cask "firefox"
 
 # Mac Apps

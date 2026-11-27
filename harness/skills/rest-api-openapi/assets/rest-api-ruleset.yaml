@@ -102,7 +102,7 @@ rules:
     subject:
       type: Responses
     assertions:
-      required: ["201", "400", "401", "406", "409", "413", "415", "422", "429", "500", "503"]
+      required: ["201", "400", "401", "406", "409", "413", "415", "422", "429", "500", "503", "504"]
   rule/put-patch-declare-precondition-outcomes:
     severity: error
     where:
@@ -114,4 +114,4 @@ rules:
     subject:
       type: Responses
     assertions:
-      required: ["200", "400", "401", "404", "406", "409", "412", "413", "415", "422", "429", "500", "503"]
+      required: ["200", "400", "401", "404", "406", "409", "412", "413", "415", "422", "429", "500", "503", "504"]

@@ -46,7 +46,7 @@ install_home_brew() {
     # @see: scripts/common.sh
     [[ "${FORCE_REINSTALL}" == "true" ]] || ! is_command brew > /dev/null 2>&1 && {
         local installer
-        installer="$(curl -fsSL https://raw.githubusercontent.com/Homebrew/install/HEAD/install.sh)" || abort "Failed to download Homebrew installer."
+        installer="$(run_cmd curl -fsSL https://raw.githubusercontent.com/Homebrew/install/HEAD/install.sh)" || abort "Failed to download Homebrew installer."
         run_cmd bash -c "${installer}"
 
         eval "$(/opt/homebrew/bin/brew shellenv)"
@@ -89,6 +89,26 @@ install_home_brew_deps() {
     done
 }
 
+# One command for run_cmd: an argument like <(fd ...) runs before run_cmd can skip it under dry run.
+sync_theme() {
+    local source_dir="${1}" \
+          target_dir="${2}" \
+          patterns="(^\.git|\.md$|^assets$|^changelog$|^license$)"
+
+    mkdir -p "${target_dir}"
+
+    rsync -arv \
+          --exclude-from=<(
+                fd -HI \
+                   --type d \
+                   --type f \
+                   --prune \
+                   "${patterns}" \
+                   --base-directory "${source_dir}"
+          ) \
+         --remove-source-files "${source_dir}/" "${target_dir}"
+}
+
 install_theme() {
     local themes_url="${1}" \
           target_dir="${2}" \
@@ -114,21 +134,9 @@ install_theme() {
     cd "${temp_dir}"
         run_cmd git sparse-checkout set "${src_path}"
 
-        mkdir -p "${target_dir}"
-
         log_debug "Synchronizing from ${temp_dir}/${src_path} to ${target_dir}"
 
-        local patterns="(^\.git|\.md$|^assets$|^changelog$|^license$)"
-        run_cmd rsync -arv \
-              --exclude-from=<(
-                    fd -HI \
-                       --type d \
-                       --type f \
-                       --prune \
-                       "${patterns}" \
-                       --base-directory "${temp_dir}/${src_path}"
-              ) \
-             --remove-source-files "${temp_dir}/${src_path}/" "${target_dir}"
+        run_cmd sync_theme "${temp_dir}/${src_path}" "${target_dir}"
     cd -
 
     cleanup_list+=("${temp_dir}")
@@ -374,6 +382,7 @@ at_exit() {
             script_cleanup
             [[ "${ret}" == 0 ]] && {
                 log_info "${success}\n😎 May the odds be in your favour."
+                open raycast://confetti &
                 speak "${success}"
             }
         ;;
@@ -415,7 +424,8 @@ prepare() {
     include_env_vars "${ENV_FILE}"
     declare_global_vars
 
-    progress_banner "./assets/logo-blocks.txt" ".dotfiles Installer" "Install Mac software for the first time"
+    progress_banner "./assets/logo-blocks.txt" ".dotfiles Installer" "Install Mac software for the first time" \
+        "./assets/logo-animation.txt"
 
     # A no ends the run here: main stays the plain sequence of its steps.
     confirm_install || {

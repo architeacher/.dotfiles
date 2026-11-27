@@ -110,6 +110,7 @@ write_error_files() {
               "rate-limit|Retry-After:RetryAfterHeader"
               "server-error|"
               "service-unavailable|Retry-After:RetryAfterHeader"
+              "gateway-timeout|"
           ) \
           entry \
           name \
@@ -436,7 +437,8 @@ redocly_contracts() {
         '      security:|      x-security:|rule/operation-security-explicit'
         'name: Idempotency-Key|name: Authorization|rule/no-ignored-header-parameters'
         '"406":|"407":|rule/post-declares-create-outcomes'
-        '"503":|"504":|rule/post-declares-create-outcomes'
+        '"503":|"505":|rule/post-declares-create-outcomes'
+        '"504":|"505":|rule/post-declares-create-outcomes'
     ) \
         entry \
         old \
