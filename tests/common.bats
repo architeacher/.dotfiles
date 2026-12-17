@@ -70,3 +70,95 @@ osascript() {
     run speak "hello"
     [ "${status}" -eq 0 ]
 }
+
+# --- play_sound -------------------------------------------------------------
+
+@test "play_sound: plays an existing sound file with afplay" {
+    local played="${BATS_TEST_TMPDIR}/played" \
+          sound="${BATS_TEST_TMPDIR}/beep.mp3"
+
+    touch "${sound}"
+    is_command() { [[ "${1}" == "afplay" ]]; }
+    afplay() { printf '%s\n' "${1}" > "${played}"; }
+
+    play_sound "${sound}"
+    [ "$(< "${played}")" == "${sound}" ]
+}
+
+@test "play_sound: silent when the sound file is missing or afplay is unavailable" {
+    local played="${BATS_TEST_TMPDIR}/played" \
+          sound="${BATS_TEST_TMPDIR}/beep.mp3"
+
+    afplay() { printf '%s\n' "${1}" > "${played}"; }
+
+    is_command() { return 0; }
+    run play_sound "${BATS_TEST_TMPDIR}/missing.mp3"
+    [ "${status}" -eq 0 ]
+    [ ! -e "${played}" ]
+
+    touch "${sound}"
+    is_command() { return 1; }
+    run play_sound "${sound}"
+    [ "${status}" -eq 0 ]
+    [ ! -e "${played}" ]
+}
+
+@test "play_sound: a failing afplay does not fail the caller" {
+    local sound="${BATS_TEST_TMPDIR}/beep.mp3"
+
+    touch "${sound}"
+    is_command() { return 0; }
+    afplay() { return 1; }
+
+    run play_sound "${sound}"
+    [ "${status}" -eq 0 ]
+}
+
+@test "play_sound: forwards SIGTERM to afplay and preserves any prior TERM trap" {
+    local bin_dir="${BATS_TEST_TMPDIR}/bin" \
+          pid_file="${BATS_TEST_TMPDIR}/afplay.pid" \
+          sound="${BATS_TEST_TMPDIR}/long.mp3" \
+          runner_pid \
+          afplay_pid \
+          tries=0
+
+    mkdir -p "${bin_dir}"
+    touch "${sound}"
+    cat > "${bin_dir}/afplay" <<EOF
+#!/bin/sh
+printf '%s\n' "\$\$" > "${pid_file}"
+exec sleep 30
+EOF
+    chmod +x "${bin_dir}/afplay"
+    PATH="${bin_dir}:${PATH}"
+
+    play_sound "${sound}" &
+    runner_pid="$!"
+
+    while (( tries < 40 )); do
+        [[ -s "${pid_file}" ]] && break
+        sleep 0.05
+        tries=$(( tries + 1 ))
+    done
+    [ -s "${pid_file}" ]
+    afplay_pid="$(< "${pid_file}")"
+    kill -0 "${afplay_pid}"
+
+    kill "${runner_pid}"
+    wait "${runner_pid}" 2> /dev/null || true
+
+    tries=0
+    while (( tries < 40 )); do
+        kill -0 "${afplay_pid}" 2> /dev/null || break
+        sleep 0.05
+        tries=$(( tries + 1 ))
+    done
+    ! kill -0 "${afplay_pid}" 2> /dev/null
+
+    # Synchronous play_sound must restore any pre-existing TERM trap.
+    afplay() { return 0; }
+    trap 'echo kept' TERM
+    play_sound "${sound}"
+    [[ "$(trap -p TERM)" == *"echo kept"* ]]
+    trap - TERM
+}

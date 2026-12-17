@@ -45,6 +45,7 @@ animation_setup() {
 # is drawn at: 1, or 2 for twice its size with specify's shadow at the end, see _animation_double.
 _animation_define() {
     readonly ANIMATION_ESCAPE=$'\033'
+    readonly ANIMATION_ST=$'\033\\'
     readonly ANIMATION_NEWLINE=$'\n'
     # The cells of the block characters: what a piece that turns can be made of. The upper half is
     # also the cell of the line under the art: the pieces land on that line and complete it.
@@ -62,13 +63,14 @@ _animation_define() {
     ANIMATION_ROW_STYLES=()
     ANIMATION_STYLE_STATIC=""
     ANIMATION_STYLE_TEXT=""
+    ANIMATION_STYLE_EYE=""
     ANIMATION_INDENT=""
     ANIMATION_SCALE=1
 }
 
 # usage: animation_main <art file> [scene file] [scale]
 # Plays the scene on stderr, without colors and without a client, at twice its size with a 2:
-#   bash scripts/animation/animation.sh assets/logo-blocks.txt assets/logo-animation.txt 2
+#   bash scripts/animation/animation.sh assets/logo/logo-blocks.txt assets/logo/logo-animation.txt 2
 # Not main: a client that sources the framework keeps its own.
 animation_main() {
     set -Eeuo pipefail
@@ -85,6 +87,8 @@ animation_main() {
 
         return 2
     }
+
+    trap 'animation_pointer_pop' EXIT INT TERM
 
     animation_load "${1:?art file required}" "${2:-}"
     animation_play

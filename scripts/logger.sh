@@ -135,6 +135,8 @@ LOG_SGR_MESSAGE=()
 LOG_SGR_SYNTAX=()
 
 _log_level="${LOG_LEVEL_INFO}"
+# Optional file path to mirror formatted log lines to (in addition to stderr).
+: "${LOG_TEE_FILE:=}"
 
 # True if stderr, where the log lines go, is open and refers to a terminal.
 log_stderr_is_terminal() { [[ -t 2 ]]; }
@@ -304,10 +306,13 @@ log() {
     }
     message="${message//${LOG_CODE}/}"
 
-    printf '%s  %s %s\n' \
+    local formatted
+    printf -v formatted '%s  %s %s\n' \
         "${LOG_SGR_PREFIX[log_level]:-}${LOG_PREFIX}${LOG_SGR_RESET}" \
         "${LOG_SGR_TAG[log_level]:-}[${LOG_LEVEL_TAGS[log_level]}]:${LOG_SGR_RESET}" \
-        "${style}${message}${LOG_SGR_RESET}" >&2
+        "${style}${message}${LOG_SGR_RESET}"
+    printf '%s' "${formatted}" >&2
+    [[ -z "${LOG_TEE_FILE:-}" ]] || printf '%s' "${formatted}" >> "${LOG_TEE_FILE}"
 }
 
 log_debug() {

@@ -21,6 +21,10 @@ readonly PROGRESS_MIN_ROWS=2
 readonly PROGRESS_INDENT="  "
 # In place of the indent in front of the selected choice of a question.
 readonly PROGRESS_POINTER="❯ "
+# Cells the selected choice text is pushed right on selection before bouncing back.
+readonly PROGRESS_POINTER_PUSH=2
+# Milliseconds per frame of the choice push-and-bounce animation (0 disables intermediate frames).
+PROGRESS_POINTER_MS=30
 readonly PROGRESS_FULL="█"
 readonly PROGRESS_EMPTY="░"
 ANIMATION_INDENT="${PROGRESS_INDENT}"
@@ -55,9 +59,8 @@ PROGRESS_PULSE=(0 0 12 25 37 50 62 75 87 100 100 100 87 75 62 50 37 25 12 0)
 readonly PROGRESS_PULSE
 # Rows of a question: the question, a blank one, the two choices, and the one of the cursor.
 readonly PROGRESS_ASK_ROWS=5
-# Columns of the widest line besides its text: the mark, the key and the note of the default
-# choice, and one to spare.
-readonly PROGRESS_ASK_MARGIN=18
+# Columns of the widest line besides its text: the mark, push headroom, key, default note, and one to spare.
+readonly PROGRESS_ASK_MARGIN=20
 
 # Palette roles of the trail, from its head to its tail. Also the colors of the pieces of the banner
 # logo, one after the other in the order they fall.
@@ -97,6 +100,17 @@ PROGRESS_HOLD=0.6
 # The largest size the banner plays its logo at, on a terminal with room for it: 1 for its own size,
 # 2 for twice its size with specify's shadow at the end, see progress_banner_scale.
 PROGRESS_BANNER_SCALE=2
+# Set to 0 to skip the logo animation and print the settled banner immediately.
+: "${PROGRESS_ANIMATE:=1}"
+# Set to 0 to disable pinning the logo above the scrolling install log (VT100 DECSTBM).
+PROGRESS_PIN=1
+# Minimum rows kept for the scrolling log below a pinned logo header.
+readonly PROGRESS_PIN_MIN_LOG_ROWS=8
+# Optional sound files played during progress_banner and progress_confirm (empty disables sound).
+: "${PROGRESS_SOUND_BANNER:=}"
+: "${PROGRESS_SOUND_SELECT:=}"
+: "${PROGRESS_SOUND_YES:=}"
+: "${PROGRESS_SOUND_NO:=}"
 
 # Styles of the active palette, compiled by progress_set_styles. All are empty when colors are off.
 PROGRESS_SGR_TRAIL=()
@@ -125,6 +139,19 @@ _progress_trail=0
 # Steps announced by progress_steps, and how many of them are done.
 _progress_total=0
 _progress_done=0
+# Settled banner eye geometry for idle eye cycling during progress_confirm.
+_progress_banner_rows=0
+_progress_banner_eye_up=0
+_progress_banner_eye_col=0
+# Active VT100 DECSTBM pinned header state (see progress_pin_start / progress_pin_stop).
+_progress_top=1
+_progress_pin_log=""
+_progress_pin_prev_tee=""
+_progress_pin_header=""
+_progress_pin_eye_row=0
+_progress_pin_eye_col=0
+# Active background sound entries ("<pid>:<marker>") started by progress_play_sound.
+_progress_sound_entries=()
 
 # usage: progress_glow <distance>  (REPLY: how much of the light that letter gets, in percent)
 # The shape of the glow that runs over a question. The distance is counted in letters from the head
@@ -228,10 +255,11 @@ _progress_mix_256() {
         if (( color >= 232 )); then
             step=$(( (color - 232) * 5 / 23 ))
             channels+=("${step}" "${step}" "${step}")
-        else
-            cube=$(( color - 16 ))
-            channels+=("$(( cube / 36 ))" "$(( cube / 6 % 6 ))" "$(( cube % 6 ))")
+            continue
         fi
+
+        cube=$(( color - 16 ))
+        channels+=("$(( cube / 36 ))" "$(( cube / 6 % 6 ))" "$(( cube % 6 ))")
     done
 
     for (( index = 0; index < 3; index++ )); do
@@ -414,11 +442,14 @@ progress_path() {
             (( heights[index] <= distance )) || rest+="${heights[index]} "
         done
         rest+="${fall}"
-    else
-        for (( index = 0; index < ${#heights[@]}; index++ )); do
-            (( heights[index] >= distance )) || rest+="${heights[index]} "
-        done
+        REPLY="${rest% }"
+
+        return 0
     fi
+
+    for (( index = 0; index < ${#heights[@]}; index++ )); do
+        (( heights[index] >= distance )) || rest+="${heights[index]} "
+    done
 
     REPLY="${rest% }"
 }
@@ -477,6 +508,47 @@ progress_frame() {
 # new end. Ended, the loop leaves with the trail as its status: a subshell has no other way to hand a
 # number back, and the trail is below 128, the status of a loop that was killed before it could
 # report.
+# usage: _progress_draw_bar <row> <bar> <frame>
+# Draws one progress bar frame on <row>. When a pinned logo header with eyes is active and the eye
+# expression changes on this tick, updates both the bar and the 2 eye cells in one atomic write.
+_progress_draw_bar() {
+    local row="${1}" \
+          bar="${2}" \
+          frame="${3}" \
+          eyes=""
+
+    if (( _progress_pin_eye_row > 0 )); then
+        animation_eye_glyph "${frame}"
+        eyes="${REPLY}"
+    fi
+
+    if [[ -z "${eyes}" || "${eyes}" == "${last_eyes:-}" ]]; then
+        printf '%s7%s[%d;1H%s%s[K%s8' \
+            "${LOG_ESCAPE}" "${LOG_ESCAPE}" "${row}" "${bar}" "${LOG_ESCAPE}" "${LOG_ESCAPE}" >&2
+        return 0
+    fi
+
+    last_eyes="${eyes}"
+    animation_eye_paint "${eyes}"
+    printf '%s[?2026h%s7%s[%d;1H%s%s[K%s[%d;%dH%s%s8%s[?2026l' \
+        "${LOG_ESCAPE}" "${LOG_ESCAPE}" "${LOG_ESCAPE}" "${row}" "${bar}" "${LOG_ESCAPE}" \
+        "${LOG_ESCAPE}" "${_progress_pin_eye_row}" "${_progress_pin_eye_col}" "${REPLY}" \
+        "${LOG_ESCAPE}" "${LOG_ESCAPE}" >&2
+}
+
+# usage: _progress_loop_distance <frame>  (REPLY: distance from the wall for this frame)
+# Step of progress_loop, sharing its distances and bounces arrays.
+_progress_loop_distance() {
+    local frame="${1}"
+
+    if (( frame < ${#distances[@]} )); then
+        REPLY="${distances[frame]}"
+        return 0
+    fi
+
+    REPLY="${bounces[(frame - ${#distances[@]}) % ${#bounces[@]}]}"
+}
+
 progress_loop() {
     local label="${1}" \
           row="${2}" \
@@ -487,6 +559,7 @@ progress_loop() {
           bounces=() \
           frame=0 \
           head="" \
+          last_eyes="" \
           distance \
           last \
           wall
@@ -510,12 +583,8 @@ progress_loop() {
 
     while kill -0 "$$" 2> /dev/null; do
         (( wall < 1 )) || {
-            if (( frame < ${#distances[@]} )); then
-                distance="${distances[frame]}"
-            else
-                distance="${bounces[(frame - ${#distances[@]}) % ${#bounces[@]}]}"
-            fi
-
+            _progress_loop_distance "${frame}"
+            distance="${REPLY}"
             head=$(( wall - distance ))
             # On its way left when it got further from the wall.
             trail=$(( head + 1 ))
@@ -524,9 +593,7 @@ progress_loop() {
         }
 
         progress_frame "${frame}" "${label}" "${percent}" "${head}"
-        # One write per frame: save the cursor, draw on the row, clear the rest, restore the cursor.
-        printf '%s7%s[%d;1H%s%s[K%s8' \
-            "${LOG_ESCAPE}" "${LOG_ESCAPE}" "${row}" "${REPLY}" "${LOG_ESCAPE}" "${LOG_ESCAPE}" >&2
+        _progress_draw_bar "${row}" "${REPLY}" "${frame}"
 
         frame=$(( frame + 1 ))
         sleep "${PROGRESS_INTERVAL}"
@@ -534,20 +601,23 @@ progress_loop() {
 }
 
 # usage: progress_start <label>
-# Reserves the bottom row with a scroll region and animates the line there in the background.
+# Reserves the bottom row with a scroll region (preserving any pinned top header) and animates the
+# line there in the background.
 # shortcut: the size is read once per step, a resize leaves the line on the old row until the next step.
 progress_start() {
     local label="${1:?label required}" \
+          min_rows="${PROGRESS_MIN_ROWS}" \
           rows
 
     progress_stop
-    progress_room "${PROGRESS_MIN_ROWS}" "${PROGRESS_MIN_COLUMNS}" || return 0
+    (( _progress_top <= 1 )) || min_rows=$(( _progress_top + 1 ))
+    progress_room "${min_rows}" "${PROGRESS_MIN_COLUMNS}" || return 0
     rows="${REPLY}"
 
     # The newline scrolls once if the cursor is on the bottom row, so the row is free. The region
     # change moves the cursor home, hence save and restore around it.
-    printf '\n%s7%s[1;%dr%s8%s[1A' \
-        "${LOG_ESCAPE}" "${LOG_ESCAPE}" "$(( rows - 1 ))" "${LOG_ESCAPE}" "${LOG_ESCAPE}" >&2
+    printf '\n%s7%s[%d;%dr%s8%s[1A' \
+        "${LOG_ESCAPE}" "${LOG_ESCAPE}" "${_progress_top}" "$(( rows - 1 ))" "${LOG_ESCAPE}" "${LOG_ESCAPE}" >&2
 
     _progress_row="${rows}"
     _progress_label="${label}"
@@ -595,11 +665,19 @@ progress_advance() {
     progress_animate 1
 }
 
-# Stops the line, clears its row and gives the whole screen back. Does nothing without a start.
+# Stops the line, clears its row and restores the scroll region (keeping any pinned top header).
+# Does nothing without a start.
 progress_stop() {
     [[ -n "${_progress_pid}" ]] || return 0
 
     progress_halt
+    if (( _progress_top > 1 )); then
+        printf '%s7%s[%d;%dr%s[%d;1H%s[K%s8' \
+            "${LOG_ESCAPE}" "${LOG_ESCAPE}" "${_progress_top}" "${_progress_row}" \
+            "${LOG_ESCAPE}" "${_progress_row}" "${LOG_ESCAPE}" "${LOG_ESCAPE}" >&2
+        return 0
+    fi
+
     printf '%s7%s[r%s[%d;1H%s[K%s8' \
         "${LOG_ESCAPE}" "${LOG_ESCAPE}" "${LOG_ESCAPE}" "${_progress_row}" "${LOG_ESCAPE}" "${LOG_ESCAPE}" >&2
 }
@@ -678,42 +756,76 @@ progress_center() {
     printf -v REPLY '%*s' "${blanks}" ""
 }
 
+# Records the settled banner eye geometry when animation_play produced eyes at scale 2.
+_progress_banner_record_eyes() {
+    (( ANIMATION_SETTLED_EYE_UP > 0 )) || return 0
+
+    _progress_banner_rows=$(( ANIMATION_SETTLED_ROWS + ANIMATION_TOP_PADDING ))
+    # Five lines sit between the logo and the question: blank, headline, blank, subtitle, blank.
+    _progress_banner_eye_up=$(( ANIMATION_SETTLED_EYE_UP + 5 ))
+    _progress_banner_eye_col="${ANIMATION_SETTLED_EYE_COL}"
+}
+
+# Draws the banner logo: plain text without room/UTF-8, static settled when PROGRESS_ANIMATE=0,
+# or animated via animation_play otherwise.
+_progress_banner_logo() {
+    local height="${1}" \
+          indent \
+          row
+
+    # The cells are cut by column, which needs a shell that counts characters, not bytes: in a
+    # locale without UTF-8 the logo is printed whole.
+    if (( height == 0 || ${#PROGRESS_FULL} != 1 )) || ! progress_banner_scale "${height}"; then
+        progress_center "${ANIMATION_WIDTH}"
+        indent="${REPLY}"
+        for (( row = 0; row < height; row++ )); do
+            printf '%s%s%s%s\n' "${indent}" "${PROGRESS_SGR_TEXT}" "${ANIMATION_ART[row]}" "${LOG_SGR_RESET}" >&2
+        done
+        return 0
+    fi
+
+    if (( PROGRESS_ANIMATE == 0 )); then
+        _animation_shadow
+        progress_center "$(( ANIMATION_WIDTH * ANIMATION_SCALE + ANIMATION_SCALE - 1 ))"
+        ANIMATION_INDENT="${REPLY}"
+        _animation_settled_frame "${ANIMATION_EYES_OPEN}"
+        printf '%s' "${REPLY}" >&2
+        return 0
+    fi
+
+    # The canvas of this banner, centered as one block: the art and, at twice its size, the
+    # column of its shadow. Where a piece reaches past the art the canvas still ends on the line.
+    progress_center "$(( ANIMATION_WIDTH * ANIMATION_SCALE + ANIMATION_SCALE - 1 ))" \
+        "$(( ANIMATION_REACH * ANIMATION_SCALE + ANIMATION_SCALE - 1 ))"
+    ANIMATION_INDENT="${REPLY}"
+    progress_play_sound "${PROGRESS_SOUND_BANNER}"
+    animation_play
+    _progress_banner_record_eyes
+}
+
 # usage: progress_banner <logo file> <headline> <subtitle> [animation file]
 # Shows the logo, then the headline in bold bright yellow between two blank lines, the subtitle and a
 # blank line. The logo is animated on a terminal with room for it, built from the pieces of the
-# animation file, and printed at once anywhere else: the text is the same, the animated logo ends
-# below the headroom and a row lower. It can play at twice its size and end with specify's shadow,
-# see progress_banner_scale. On a terminal the logo is centered as one block, and the headline and
-# the subtitle each on its own, as specify centers its banner and its tagline, see progress_center.
+# animation file, and printed at once anywhere else (or when PROGRESS_ANIMATE=0): the text is the
+# same, the animated logo ends below the headroom and a row lower. It can play at twice its size and
+# end with specify's shadow, see progress_banner_scale. On a terminal the logo is centered as one
+# block, and the headline and the subtitle each on its own, as specify centers its banner and its
+# tagline, see progress_center.
 progress_banner() {
     local file="${1:?logo file required}" \
           headline="${2:?headline required}" \
           subtitle="${3:?subtitle required}" \
           animation="${4:-}" \
           ANIMATION_INDENT="${ANIMATION_INDENT}" \
-          height \
-          indent \
-          row
+          ANIMATION_DEFER_EYES=1 \
+          indent
 
+    _progress_banner_rows=0
+    _progress_banner_eye_up=0
+    _progress_banner_eye_col=0
+    (( PROGRESS_ANIMATE == 1 )) || animation=""
     animation_load "${file}" "${animation}"
-    height="${#ANIMATION_ART[@]}"
-
-    # The cells are cut by column, which needs a shell that counts characters, not bytes: in a
-    # locale without UTF-8 the logo is printed whole.
-    if (( height > 0 && ${#PROGRESS_FULL} == 1 )) && progress_banner_scale "${height}"; then
-        # The canvas of this banner, centered as one block: the art and, at twice its size, the
-        # column of its shadow. Where a piece reaches past the art the canvas still ends on the line.
-        progress_center "$(( ANIMATION_WIDTH * ANIMATION_SCALE + ANIMATION_SCALE - 1 ))" \
-            "$(( ANIMATION_REACH * ANIMATION_SCALE + ANIMATION_SCALE - 1 ))"
-        ANIMATION_INDENT="${REPLY}"
-        animation_play
-    else
-        progress_center "${ANIMATION_WIDTH}"
-        indent="${REPLY}"
-        for (( row = 0; row < height; row++ )); do
-            printf '%s%s%s%s\n' "${indent}" "${PROGRESS_SGR_TEXT}" "${ANIMATION_ART[row]}" "${LOG_SGR_RESET}" >&2
-        done
-    fi
+    _progress_banner_logo "${#ANIMATION_ART[@]}"
 
     progress_center "${#headline}"
     indent="${REPLY}"
@@ -797,43 +909,102 @@ progress_ask_animated() {
     progress_room "${PROGRESS_ASK_ROWS}" "$(( width + PROGRESS_ASK_MARGIN ))"
 }
 
-# usage: progress_ask_draw <line>
-# One write: save the cursor, draw the line on the row of the question, clear the rest, restore the
-# cursor.
+# usage: progress_ask_draw <line> [eye glyphs]
+# One write: save the cursor, draw the line on the row of the question, clear the rest, optionally
+# update the banner's eye cells above it, and restore the cursor.
 progress_ask_draw() {
+    local line="${1}" \
+          eyes="${2:-}"
+
+    if [[ -n "${eyes}" ]] && (( _progress_banner_eye_up > 0 )); then
+        animation_eye_paint "${eyes}"
+        printf '%s[?2026h%s7%s[%dA\r%s%s[K%s[%dA%s[%dG%s%s8%s[?2026l' \
+            "${LOG_ESCAPE}" "${LOG_ESCAPE}" "${LOG_ESCAPE}" "$(( PROGRESS_ASK_ROWS - 1 ))" \
+            "${line}" "${LOG_ESCAPE}" "${LOG_ESCAPE}" "${_progress_banner_eye_up}" \
+            "${LOG_ESCAPE}" "${_progress_banner_eye_col}" "${REPLY}" \
+            "${LOG_ESCAPE}" "${LOG_ESCAPE}" >&2
+        return 0
+    fi
+
     printf '%s7%s[%dA\r%s%s[K%s8' \
-        "${LOG_ESCAPE}" "${LOG_ESCAPE}" "$(( PROGRESS_ASK_ROWS - 1 ))" "${1}" "${LOG_ESCAPE}" "${LOG_ESCAPE}" >&2
+        "${LOG_ESCAPE}" "${LOG_ESCAPE}" "$(( PROGRESS_ASK_ROWS - 1 ))" "${line}" "${LOG_ESCAPE}" "${LOG_ESCAPE}" >&2
 }
 
-# usage: progress_ask_loop <question>
-# Draws the question a frame after the other, until it is ended or the script is gone.
+# usage: _progress_ask_eye_for <frame> <mood>  (REPLY: eye glyphs for this tick, or empty)
+_progress_ask_eye_for() {
+    local frame="${1}" \
+          mood="${2}"
+
+    REPLY=""
+    [[ "${mood}" != "sad" ]] || { animation_eye_glyph "${frame}" sad; return 0; }
+    [[ "${mood}" != "yes" || "${frame}" -ge 2 ]] || { REPLY="${ANIMATION_EYES_OPEN}"; return 0; }
+    [[ "${mood}" != "yes" ]] || { animation_eye_glyph "$(( frame - 2 ))"; return 0; }
+    (( frame >= ANIMATION_EYE_PROMPT_DELAY )) || return 0
+
+    animation_eye_glyph "$(( frame - ANIMATION_EYE_PROMPT_DELAY ))"
+}
+
+# usage: _progress_ask_eyes <frame> <mood>  (REPLY: eye glyphs if changed, else empty)
+# Picks the banner eye glyphs for this tick of progress_ask_loop and deduplicates against last_eyes.
+_progress_ask_eyes() {
+    local next
+
+    REPLY=""
+    (( banner_eyes == 1 )) || return 0
+
+    _progress_ask_eye_for "${1}" "${2}"
+    next="${REPLY}"
+    REPLY=""
+    [[ -n "${next}" && "${next}" != "${last_eyes}" ]] || return 0
+
+    last_eyes="${next}"
+    REPLY="${next}"
+}
+
+# usage: progress_ask_loop <question> [mood]
+# Draws the question a frame after the other, until it is ended or the script is gone. When an eyed
+# banner sits visibly above the prompt, cycles the logo's eyes too: mood "sad" immediately plays the
+# sad cycle, "yes" resets to open eyes and resumes the normal 3-beat cycle, and "normal" (initial)
+# waits ANIMATION_EYE_PROMPT_DELAY ticks before starting Beat 1.
 progress_ask_loop() {
     local question="${1}" \
-          frame=0
+          mood="${2:-normal}" \
+          frame=0 \
+          banner_eyes=0 \
+          last_eyes="" \
+          line
 
     # As in progress_loop: a failed draw must not log.
     set +eE
     trap - ERR
     trap 'exit 0' TERM
 
+    if (( _progress_banner_eye_up > 0 )) && progress_room "$(( _progress_banner_rows + 5 + PROGRESS_ASK_ROWS ))" "${_progress_banner_eye_col}"; then
+        banner_eyes=1
+    fi
+
     while kill -0 "$$" 2> /dev/null; do
         progress_ask_frame "${frame}" "${question}"
-        progress_ask_draw "${REPLY}"
+        line="${REPLY}"
+        _progress_ask_eyes "${frame}" "${mood}"
+        progress_ask_draw "${line}" "${REPLY}"
 
         frame=$(( frame + 1 ))
         sleep "${PROGRESS_ASK_INTERVAL}"
     done
 }
 
-# usage: progress_ask_start <question> <yes label> <no label>
+# usage: progress_ask_start <question> <yes label> <no label> [mood]
 # Animates the question in the background, where it is animated, see progress_ask_animated.
 # shortcut: the star and the glow start over after each key that draws the choices, hand the frame
 # back as progress_loop does its trail if that shows.
 progress_ask_start() {
-    progress_ask_animated "$@" || return 0
+    local mood="${4:-normal}"
+
+    progress_ask_animated "${1}" "${2}" "${3}" || return 0
 
     # Not holding stdout: a caller's command substitution would wait for the loop.
-    progress_ask_loop "${1}" > /dev/null &
+    progress_ask_loop "${1}" "${mood}" > /dev/null &
     _progress_ask_pid="$!"
 }
 
@@ -847,25 +1018,37 @@ progress_ask_halt() {
 }
 
 # usage: progress_ask_stop <question>
-# Ends the animation of the question, if there is one, and puts the question back as it is without.
+# Ends the animation of the question, if there is one, and puts the question (and open eyes ▪▪) back.
 progress_ask_stop() {
     [[ -n "${_progress_ask_pid}" ]] || return 0
-
     progress_ask_halt
-    progress_ask_draw "${PROGRESS_SGR_TITLE}${1}${LOG_SGR_RESET}"
+
+    if (( _progress_banner_eye_up == 0 )); then
+        progress_ask_draw "${PROGRESS_SGR_TITLE}${1}${LOG_SGR_RESET}"
+        return 0
+    fi
+
+    progress_ask_draw "${PROGRESS_SGR_TITLE}${1}${LOG_SGR_RESET}" "${ANIMATION_EYES_OPEN}"
+    _progress_banner_rows=0
+    _progress_banner_eye_up=0
+    _progress_banner_eye_col=0
 }
 
-# usage: progress_choices <yes label> <no label> <selected>
+# usage: progress_choices <yes label> <no label> <selected> [push]
 # A step of progress_confirm: a line for each choice. The selected one, 0 for yes or 1 for no, is
-# marked with the pointer and the style of its label.
+# marked with the pointer and the style of its label. Push (0..PROGRESS_POINTER_PUSH) nudges the
+# selected choice's text that many cells to the right while keeping the pointer at column 1.
 progress_choices() {
     local yes="${1}" \
           no="${2}" \
           selected="${3}" \
+          push="${4:-0}" \
+          pad="" \
           marks=("${PROGRESS_INDENT}" "${PROGRESS_INDENT}") \
           styles=("${PROGRESS_SGR_EMPTY}" "${PROGRESS_SGR_EMPTY}")
 
-    marks[selected]="${PROGRESS_POINTER}"
+    printf -v pad '%*s' "${push}" ""
+    marks[selected]="${PROGRESS_POINTER}${pad}"
     styles[selected]="${PROGRESS_SGR_SELECTED}"
 
     printf '%s%s%-4s%s %s%s%s %s(default)%s\n' \
@@ -877,18 +1060,123 @@ progress_choices() {
         "${styles[1]}" "${no}" "${LOG_SGR_RESET}" >&2
 }
 
-# usage: progress_select <selected>
-# A step of progress_confirm, which shares its locals: selects a choice and draws both over the ones
-# before. Nothing where nothing can be drawn over, see progress_enabled. The animation of the
-# question pauses meanwhile: two that draw at once would move each other's cursor.
-progress_select() {
-    progress_enabled || return 0
+# usage: _progress_select_draw <selected> [push]
+# A step of progress_select: redraws both choice lines atomically over the two lines before.
+_progress_select_draw() {
+    printf '%s[?2026h%s[2A%s[J' "${LOG_ESCAPE}" "${LOG_ESCAPE}" "${LOG_ESCAPE}" >&2
+    progress_choices "${yes}" "${no}" "${1}" "${2:-0}"
+    printf '%s[?2026l' "${LOG_ESCAPE}" >&2
+}
 
-    selected="${1}"
+# Runs play_sound in a detached worker that removes its liveness marker on exit and forwards
+# termination signals to play_sound so afplay stops immediately.
+_progress_sound_run() {
+    local sound="${1}" \
+          marker="${2}" \
+          child=""
+
+    set +eE
+    trap - ERR
+    trap '[[ -z "${child}" ]] || kill "${child}" 2> /dev/null || true; rm -f "${marker}"; exit 0' TERM INT HUP
+
+    play_sound "${sound}" &
+    child="$!"
+    wait "${child}" 2> /dev/null || true
+    rm -f "${marker}"
+}
+
+# usage: progress_play_sound <sound file>
+# Plays a sound file asynchronously, detached so it never blocks key handling, holds pipes open,
+# or leaves shell jobs behind. Tracks each playback with a liveness marker so progress_sound_stop
+# can stop still-running sounds without risking reused PIDs. Does nothing when the path is empty
+# or play_sound is unavailable.
+progress_play_sound() {
+    local sound="${1:-}" \
+          marker \
+          pid
+
+    [[ -n "${sound}" ]] && declare -F play_sound > /dev/null 2>&1 || return 0
+
+    marker="$(mktemp "${TMPDIR:-/tmp}/dotfiles-sound.XXXXXX")" || return 0
+
+    _progress_sound_run "${sound}" "${marker}" < /dev/null > /dev/null 2>&1 &
+    pid="$!"
+    disown "${pid}" 2> /dev/null || true
+    _progress_sound_entries+=("${pid}:${marker}")
+}
+
+# Stops any background sounds started by progress_play_sound that are still running and clears
+# their tracking state. Safe to call repeatedly or when no sound was started.
+progress_sound_stop() {
+    local entry \
+          pid \
+          marker
+
+    (( ${#_progress_sound_entries[@]} > 0 )) || return 0
+
+    for entry in "${_progress_sound_entries[@]}"; do
+        pid="${entry%%:*}"
+        marker="${entry#*:}"
+
+        # Only signal while the worker's liveness marker still exists, so a PID reused by the OS
+        # after playback finished is never signaled.
+        [[ -e "${marker}" ]] || continue
+        kill "${pid}" 2> /dev/null || true
+        rm -f "${marker}"
+    done
+
+    _progress_sound_entries=()
+}
+
+# usage: progress_select <selected> [quiet]
+# A step of progress_confirm, which shares its locals: moves the pointer to the new choice (keeping
+# its X column), pushes that choice's text right, and bounces it back to its resting column. Nothing
+# where nothing can be drawn over, see progress_enabled, or when the choice did not change. Plays
+# PROGRESS_SOUND_SELECT unless quiet is 1. The animation of the question pauses meanwhile: two that
+# draw at once would move each other's cursor.
+progress_select() {
+    local target="${1}" \
+          quiet="${2:-0}" \
+          from="${selected}" \
+          mood="yes" \
+          push
+
+    progress_enabled || return 0
+    (( target != from )) || return 0
+
+    selected="${target}"
+    (( selected == 0 )) || mood="sad"
+    (( quiet == 1 )) || progress_play_sound "${PROGRESS_SOUND_SELECT}"
     progress_ask_halt
-    printf '%s[2A%s[J' "${LOG_ESCAPE}" "${LOG_ESCAPE}" >&2
-    progress_choices "${yes}" "${no}" "${selected}"
-    progress_ask_start "${question}" "${yes}" "${no}"
+
+    if (( PROGRESS_POINTER_MS > 0 && PROGRESS_POINTER_PUSH > 0 )); then
+        for (( push = 1; push <= PROGRESS_POINTER_PUSH; push++ )); do
+            _progress_select_draw "${selected}" "${push}"
+            animation_wait "${PROGRESS_POINTER_MS}"
+        done
+        for (( push = PROGRESS_POINTER_PUSH - 1; push >= 1; push-- )); do
+            _progress_select_draw "${selected}" "${push}"
+            animation_wait "${PROGRESS_POINTER_MS}"
+        done
+    fi
+
+    _progress_select_draw "${selected}" 0
+    progress_ask_start "${question}" "${yes}" "${no}" "${mood}"
+}
+
+# usage: _progress_confirm_sound <answered> <answer>
+# Plays the yes or no sound when the user confirmed a choice.
+_progress_confirm_sound() {
+    local answered="${1}" \
+          answer="${2}"
+
+    (( answered == 1 )) || return 0
+    if (( answer == 0 )); then
+        progress_play_sound "${PROGRESS_SOUND_YES}"
+        return 0
+    fi
+
+    progress_play_sound "${PROGRESS_SOUND_NO}"
 }
 
 # usage: progress_confirm <question> <yes label> <no label>
@@ -903,6 +1191,7 @@ progress_confirm() {
           yes="${2:?yes label required}" \
           no="${3:?no label required}" \
           answer=1 \
+          answered=0 \
           selected=0 \
           typed="" \
           before \
@@ -912,6 +1201,7 @@ progress_confirm() {
 
     printf '%s%s%s\n\n' "${PROGRESS_SGR_TITLE}" "${question}" "${LOG_SGR_RESET}" >&2
     progress_choices "${yes}" "${no}" "${selected}"
+    animation_pointer_push
     progress_ask_start "${question}" "${yes}" "${no}"
 
     while IFS= read -r -s -n 1 key; do
@@ -927,17 +1217,20 @@ progress_confirm() {
             arrow:*) ;;
             *:)
                 answer="${selected}"
+                answered=1
 
                 break
                 ;;
             *:y | *:Y)
-                progress_select 0
+                progress_select 0 1
                 answer=0
+                answered=1
 
                 break
                 ;;
             *:n | *:N)
-                progress_select 1
+                progress_select 1 1
+                answered=1
 
                 break
                 ;;
@@ -945,11 +1238,138 @@ progress_confirm() {
     done
 
     progress_ask_stop "${question}"
+    animation_pointer_pop
+    _progress_confirm_sound "${answered}" "${answer}"
 
     # The key is not shown: a blank line sets what follows apart from the choices.
     printf '\n' >&2
 
     return "${answer}"
+}
+
+# usage: _progress_pin_fit  (sets ANIMATION_SCALE, ANIMATION_INDENT, logo_body, REPLY=total rows)
+# Picks the largest settled logo scale (up to PROGRESS_BANNER_SCALE) whose header plus
+# PROGRESS_PIN_MIN_LOG_ROWS fits in the terminal. Updates caller's logo_body local.
+_progress_pin_fit() {
+    local scale \
+          min_cols
+
+    for (( scale = PROGRESS_BANNER_SCALE; scale >= 1; scale-- )); do
+        ANIMATION_SCALE="${scale}"
+        _animation_shadow
+        progress_center "$(( ANIMATION_WIDTH * scale + scale - 1 ))"
+        ANIMATION_INDENT="${REPLY}"
+        _animation_settled_frame "${ANIMATION_EYES_OPEN}"
+        (( ANIMATION_SETTLED_ROWS > 0 )) || continue
+
+        logo_body="${REPLY}"
+        min_cols=$(( ANIMATION_WIDTH * scale + scale - 1 ))
+        (( min_cols >= PROGRESS_MIN_COLUMNS )) || min_cols="${PROGRESS_MIN_COLUMNS}"
+        progress_room "$(( ANIMATION_SETTLED_ROWS + 6 + PROGRESS_PIN_MIN_LOG_ROWS ))" "${min_cols}" || continue
+        return 0
+    done
+
+    return 1
+}
+
+# usage: _progress_pin_build_header <logo body> <headline> <subtitle>  (REPLY: full header string)
+# Formats the settled logo, headline, and subtitle with 1 leading and 1 trailing blank line.
+_progress_pin_build_header() {
+    local logo_body="${1}" \
+          headline="${2}" \
+          subtitle="${3}" \
+          headline_indent \
+          subtitle_indent
+
+    progress_center "${#headline}"
+    headline_indent="${REPLY}"
+    progress_center "${#subtitle}"
+    subtitle_indent="${REPLY}"
+
+    printf -v REPLY '\n%s\n%s%s%s%s\n\n%s%s%s%s\n\n' \
+        "${logo_body}" \
+        "${headline_indent}" "${PROGRESS_SGR_HEADLINE}" "${headline}" "${LOG_SGR_RESET}" \
+        "${subtitle_indent}" "${PROGRESS_SGR_EMPTY}" "${subtitle}" "${LOG_SGR_RESET}"
+}
+
+# usage: progress_pin_start <logo file> <headline> <subtitle> [animation file]
+# Pins the settled logo, headline, and subtitle above a VT100 DECSTBM scroll region so install logs
+# stream below the logo while the bottom progress bar and live eyes animate in lockstep. Logs are
+# captured to a temporary file in TMPDIR and replayed into native scrollback on progress_pin_stop.
+# Silently falls back to normal scrolling on Warp, small terminals, pipes, or when PROGRESS_PIN=0.
+progress_pin_start() {
+    local file="${1:?logo file required}" \
+          headline="${2:?headline required}" \
+          subtitle="${3:?subtitle required}" \
+          animation="${4:-}" \
+          ANIMATION_INDENT="${ANIMATION_INDENT}" \
+          logo_body="" \
+          total_rows \
+          header_rows \
+          log_file
+
+    progress_pin_stop
+    (( PROGRESS_PIN == 1 )) && progress_enabled || return 0
+    [[ "${TERM_PROGRAM:-}" != "WarpTerminal" ]] || return 0
+    (( ${#PROGRESS_FULL} == 1 )) || return 0
+
+    (( PROGRESS_ANIMATE == 1 )) || animation=""
+    animation_load "${file}" "${animation}"
+    (( ${#ANIMATION_ART[@]} > 0 )) || return 0
+    _progress_pin_fit || return 0
+    total_rows="${REPLY}"
+
+    log_file="$(mktemp "${TMPDIR:-/tmp}/dotfiles-install.XXXXXX")" || return 0
+    _progress_pin_build_header "${logo_body}" "${headline}" "${subtitle}"
+    header_rows=$(( ANIMATION_SETTLED_ROWS + 6 ))
+
+    _progress_pin_log="${log_file}"
+    _progress_pin_prev_tee="${LOG_TEE_FILE:-}"
+    LOG_TEE_FILE="${log_file}"
+    _progress_pin_header="${REPLY}"
+    _progress_top=$(( header_rows + 1 ))
+    _progress_pin_eye_row=0
+    _progress_pin_eye_col=0
+    (( ANIMATION_SETTLED_EYE_UP == 0 )) || {
+        _progress_pin_eye_row=$(( 2 + ANIMATION_SETTLED_ROWS - ANIMATION_SETTLED_EYE_UP ))
+        _progress_pin_eye_col="${ANIMATION_SETTLED_EYE_COL}"
+    }
+
+    printf '%s[?2026h%s[r%s[2J%s[H%s%s[%d;%dr%s[%d;1H%s[?2026l' \
+        "${LOG_ESCAPE}" "${LOG_ESCAPE}" "${LOG_ESCAPE}" "${LOG_ESCAPE}" \
+        "${_progress_pin_header}" \
+        "${LOG_ESCAPE}" "${_progress_top}" "${total_rows}" \
+        "${LOG_ESCAPE}" "${_progress_top}" \
+        "${LOG_ESCAPE}" >&2
+}
+
+# Releases the VT100 scroll region, replays captured install logs under the clean banner into native
+# terminal scrollback, and deletes the temporary log file. Safe to call repeatedly.
+progress_pin_stop() {
+    local header="${_progress_pin_header}" \
+          log_file="${_progress_pin_log}" \
+          prev_tee="${_progress_pin_prev_tee}" \
+          was_pinned=0
+
+    (( _progress_top <= 1 )) || was_pinned=1
+    _progress_top=1
+    _progress_pin_log=""
+    _progress_pin_prev_tee=""
+    _progress_pin_header=""
+    _progress_pin_eye_row=0
+    _progress_pin_eye_col=0
+
+    if (( was_pinned == 0 )); then
+        [[ -z "${log_file}" ]] || rm -f "${log_file}"
+        return 0
+    fi
+
+    LOG_TEE_FILE="${prev_tee}"
+    progress_halt
+    printf '%s[r%s[2J%s[H%s' \
+        "${LOG_ESCAPE}" "${LOG_ESCAPE}" "${LOG_ESCAPE}" "${header}" >&2
+    [[ ! -s "${log_file}" ]] || cat "${log_file}" >&2 || true
+    [[ -z "${log_file}" ]] || rm -f "${log_file}"
 }
 
 progress_set_styles

@@ -1,12 +1,24 @@
 #!/usr/bin/env bash
 # Test double for claude. Appends every call, its stdin and CLAUDE_QUIET to DELEGATE_TEST_CALLS.
 # Honours DELEGATE_STUB_SLEEP, DELEGATE_STUB_PID_FILE, DELEGATE_STUB_IGNORE_TERM,
-# DELEGATE_STUB_RUN_STATUS, DELEGATE_STUB_WRITE_FILE and DELEGATE_STUB_RESULT like mocks/pi.
+# DELEGATE_STUB_RUN_STATUS, DELEGATE_STUB_WRITE_FILE, DELEGATE_STUB_RESULT,
+# DELEGATE_STUB_SESSION_ID, DELEGATE_STUB_CLAUDE_IS_ERROR and DELEGATE_STUB_CLAUDE_SUBTYPE.
 
 stdin=""
 [[ -t 0 ]] || stdin="$(cat)"
 
 printf 'claude: %s\nstdin: %s\nquiet: %s\n---\n' "$*" "${stdin}" "${CLAUDE_QUIET:-}" >> "${DELEGATE_TEST_CALLS}"
+
+json=false
+session=""
+while [[ $# -gt 0 ]]; do
+    case "${1}" in
+        --output-format) [[ "${2:-}" == json ]] && json=true; shift ;;
+        --session-id|--resume) session="${2:-}"; shift ;;
+        --) break ;;
+    esac
+    shift
+done
 
 [[ "${DELEGATE_STUB_IGNORE_TERM:-0}" == 1 ]] && trap '' TERM
 [[ -n "${DELEGATE_STUB_PID_FILE:-}" ]] && printf '%s\n' "$$" > "${DELEGATE_STUB_PID_FILE}"
@@ -18,4 +30,21 @@ printf 'claude: %s\nstdin: %s\nquiet: %s\n---\n' "$*" "${stdin}" "${CLAUDE_QUIET
     exit "${DELEGATE_STUB_RUN_STATUS}"
 }
 
-printf '%s\n' "${DELEGATE_STUB_RESULT:-stub result}"
+result="${DELEGATE_STUB_RESULT:-stub result}"
+[[ "${json}" == true ]] || {
+    printf '%s\n' "${result}"
+    exit 0
+}
+
+is_err=false
+[[ "${DELEGATE_STUB_CLAUDE_IS_ERROR:-0}" == 1 ]] && is_err=true
+
+jq -cn \
+    --arg sid "${DELEGATE_STUB_SESSION_ID:-${session}}" \
+    --arg res "${result}" \
+    --arg sub "${DELEGATE_STUB_CLAUDE_SUBTYPE:-success}" \
+    --argjson is_err "${is_err}" \
+    '{type: "result", subtype: $sub, is_error: $is_err, result: $res, session_id: $sid,
+      total_cost_usd: 0.042,
+      usage: {input_tokens: 120, output_tokens: 45},
+      modelUsage: {"claude-sonnet-4": {inputTokens: 120, outputTokens: 45}}}'

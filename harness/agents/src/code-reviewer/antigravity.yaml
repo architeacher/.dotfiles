@@ -1,0 +1,11 @@
+name: code-reviewer
+description: Read-only code review specialist. Reviews a diff, branch, or MR/PR for correctness, security, and standards compliance. Dispatched by the code-review skill; call directly only for a single-Focus review.
+tools:
+  - read_file
+  - run_command
+  - manage_task
+  - send_message
+subagent: true
+mainAgent: false
+model: pro
+commandExecutionPolicy: sandbox

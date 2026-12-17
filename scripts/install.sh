@@ -5,6 +5,18 @@ set -Eeuo pipefail
 . "$(dirname "${BASH_SOURCE[0]}")/common.sh"
 . "$(dirname "${BASH_SOURCE[0]}")/progress.sh"
 
+readonly INSTALL_LOGO="./assets/logo/logo-blocks.txt"
+readonly INSTALL_HEADLINE=".dotfiles Installer"
+readonly INSTALL_SUBTITLE="Install Mac software for the first time"
+readonly INSTALL_ANIMATION="./assets/logo/logo-animation.txt"
+
+readonly INSTALL_SOUND_BANNER="./assets/sound/cartoon-china-tune.mp3"
+readonly INSTALL_SOUND_SELECT="./assets/sound/super-mario-jump.mp3"
+readonly INSTALL_SOUND_START="./assets/sound/super-mario-above-ground.mp3"
+readonly INSTALL_SOUND_NO="./assets/sound/super-mario-death.mp3"
+readonly INSTALL_SOUND_SUCCESS="./assets/sound/super-mario-world-clear-fanfare.mp3"
+readonly INSTALL_SOUND_FAIL="./assets/sound/super-mario-fart.mp3"
+
 cleanup_list=()
 exit_status=0
 
@@ -36,6 +48,7 @@ declare_global_vars() {
 # Runs a command or logs it under dry run.
 run_cmd() {
     [[ "${DRY_RUN}" == "true" ]] && { log_notice "DRY RUN: ${LOG_CODE}$*${LOG_CODE}"; return 0; }
+    [[ -t 1 && -n "${LOG_TEE_FILE:-}" ]] && { "$@" 2>&1 | tee -a "${LOG_TEE_FILE}"; return; }
 
     "$@"
 }
@@ -58,6 +71,20 @@ install_home_brew() {
     log_notice "Homebrew is already installed."
 }
 
+install_brew_bundle() {
+    local file="${1}"
+
+    if [[ "${FORCE_REINSTALL}" == "true" ]]; then
+        log_debug "Force installing dependencies from ${file}"
+        run_cmd brew bundle --file "${file}" -f || return 0
+
+        return 0
+    fi
+
+    log_debug "Installing dependencies from ${file}"
+    run_cmd brew bundle --file "${file}" || return 0
+}
+
 install_home_brew_deps() {
     local brew_dir="${1:-./stow/.config/homebrew}"
 
@@ -68,24 +95,12 @@ install_home_brew_deps() {
         "${brew_dir}/Brewfile-${PROFILE}"
     )
 
-    local opts=()
-    if [[ "${FORCE_REINSTALL}" == "true" ]]
-    then
-        opts+=("-f")
-    fi
-
     run_cmd brew up
     run_cmd brew upgrade
 
     local file
     for file in "${files[@]}"; do
-        if [[ "${#opts[@]}" -eq 0 ]]; then
-            log_debug "Installing dependencies from ${file}"
-            run_cmd brew bundle --file "${file}" || continue
-        else
-            log_debug "Force installing dependencies from ${file}"
-            run_cmd brew bundle --file "${file}" "${opts[@]}" || continue
-        fi
+        install_brew_bundle "${file}"
     done
 }
 
@@ -262,6 +277,12 @@ refuse_adopting_over_links() {
     [[ "${blocked}" -eq 0 ]]
 }
 
+build_agents() {
+    log_info "Generating harness agent definitions."
+
+    run_cmd bash "$(dirname "${BASH_SOURCE[0]}")/agents.sh" build
+}
+
 stow_config() {
     local dir="${1:-./stow/config}"
 
@@ -288,7 +309,8 @@ usage() {
 
     cat <<HELP
 ${this}: install Mac software for the first time
-Usage: ${this} [-e] environment file path [-d] disabled packages [-f] disabled file [-n] dry run [-y] assume yes [-h] help [-l] log level [-x] verbose mode
+Usage: ${this} [-A] no logo animation [-e] environment file path [-d] disabled packages [-f] disabled file [-n] dry run [-y] assume yes [-h] help [-l] log level [-x] verbose mode
+    -A skips the logo animation (same as PROGRESS_ANIMATE=0).
     -d comma list of packages to skip, e.g. git,k9s.
     -e sets the environment file path.
     -f global file with one package per line to skip.
@@ -312,6 +334,7 @@ init_defaults() {
     : "${DISABLED_FILE:=}"
     : "${DRY_RUN:=false}"
     : "${ASSUME_YES:=false}"
+    : "${PROGRESS_ANIMATE:=1}"
     : "${LOG_LEVEL:=${_log_level}}"
 }
 
@@ -319,8 +342,9 @@ parse_args() {
     init_defaults
 
     local arg
-    while getopts "e:l:p:d:f:nyh?x" arg; do
+    while getopts "Ae:l:p:d:f:nyh?x" arg; do
         case "${arg}" in
+            A) PROGRESS_ANIMATE=0 ;;
             d) DISABLED_PACKAGES="${OPTARG}" ;;
             e) ENV_FILE="${OPTARG}" ;;
             f) DISABLED_FILE="${OPTARG}" ;;
@@ -356,13 +380,36 @@ validate_args() {
     [[ -z "${ENV_FILE+x}" ]] && abort 'Missing -e {{ENV_FILE}}' || return 0
 }
 
+stop_ui() {
+    progress_stop
+    progress_pin_stop
+    progress_sound_stop
+    animation_pointer_pop
+}
+
+announce_exit_result() {
+    local ret="${1}" \
+          success="\n✨ Congratulations, you can now chillax!"
+
+    if [[ "${ret}" != 0 ]]; then
+        run_cmd play_sound "${INSTALL_SOUND_FAIL}" &
+
+        return 0
+    fi
+
+    run_cmd open raycast://confetti &
+    run_cmd play_sound "${INSTALL_SOUND_SUCCESS}" &
+    log_info "${success}\n😎 May the odds be in your favour."
+    run_cmd sleep 3.888
+    run_cmd speak "${success}"
+}
+
 at_exit() {
     local signal="${1}" \
           ret="${2}" \
           line_no="${3:-}" \
           cmd="${4:-}" \
-          stack_trace="${5:-}" \
-          success="\n✨ Congratulations, you can now chillax!"
+          stack_trace="${5:-}"
 
     case "${signal}" in
         ERR)
@@ -373,23 +420,18 @@ at_exit() {
             return
         ;;
         INT | TERM | QUIT)
-            progress_stop
+            stop_ui
             log_critical "\n🦇 Bat luck out there!\n😥 Try hard next time."
             exit_status=1
         ;;
         EXIT)
-            progress_stop
+            stop_ui
             script_cleanup
-            [[ "${ret}" == 0 ]] && {
-                log_info "${success}\n😎 May the odds be in your favour."
-                open raycast://confetti &
-                speak "${success}"
-            }
+            announce_exit_result "${ret}"
         ;;
     esac
 
     run_cmd ring_bell
-    run_cmd sleep 0.8
     run_cmd notify "🎉 Installation is finished with status: ${exit_status}" "install.sh" "at_exit callback"
 
     exit "${exit_status}"
@@ -405,11 +447,28 @@ print_config() {
     log_info "  DISABLED_FILE=${DISABLED_FILE:-./stow/.install-global-disabled}"
 }
 
+show_banner() {
+    animation_pointer_push
+    PROGRESS_SOUND_BANNER="${INSTALL_SOUND_BANNER}" \
+        progress_banner "${INSTALL_LOGO}" "${INSTALL_HEADLINE}" "${INSTALL_SUBTITLE}" "${INSTALL_ANIMATION}"
+}
+
+pin_banner() {
+    progress_pin_start "${INSTALL_LOGO}" "${INSTALL_HEADLINE}" "${INSTALL_SUBTITLE}" "${INSTALL_ANIMATION}"
+}
+
 # Asks on a terminal before anything is installed, unless -y said yes already. True to go on.
 confirm_install() {
-    [[ "${ASSUME_YES}" != "true" ]] || return 0
+    if [[ "${ASSUME_YES}" == "true" ]]; then
+        ! progress_enabled || progress_play_sound "${INSTALL_SOUND_START}"
 
-    progress_confirm "Choose an action:" "Install .dotfiles" "Do nothing"
+        return 0
+    fi
+
+    PROGRESS_SOUND_SELECT="${INSTALL_SOUND_SELECT}" \
+    PROGRESS_SOUND_YES="${INSTALL_SOUND_START}" \
+    PROGRESS_SOUND_NO="${INSTALL_SOUND_NO}" \
+        progress_confirm "Choose an action:" "Install .dotfiles" "Do nothing"
 }
 
 prepare() {
@@ -424,22 +483,24 @@ prepare() {
     include_env_vars "${ENV_FILE}"
     declare_global_vars
 
-    progress_banner "./assets/logo-blocks.txt" ".dotfiles Installer" "Install Mac software for the first time" \
-        "./assets/logo-animation.txt"
+    show_banner
 
     # A no ends the run here: main stays the plain sequence of its steps.
     confirm_install || {
+        animation_pointer_pop
         log_notice "Nothing installed."
 
         exit 0
     }
 
+    # Only from here on is there something to clean up and a result to announce.
+    trap_with_arg at_exit EXIT INT QUIT TERM
+
+    pin_banner
+
     # Nothing is printed about the run or created before the answer is yes.
     print_config
     create_dirs
-
-    # Only from here on is there something to clean up and a result to announce.
-    trap_with_arg at_exit EXIT INT QUIT TERM
 }
 
 # Package directory: whatever directly contains scripts/install.sh,
@@ -517,6 +578,8 @@ install() {
 
     progress_run "Homebrew" install_home_brew
     progress_run "Homebrew packages" install_home_brew_deps "./stow/.config/homebrew"
+
+    progress_run "Agents" build_agents
 
     # Stowing is necessary here, for the bat theme config file.
     progress_run "Stow" stow_config "./stow"

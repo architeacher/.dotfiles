@@ -3,6 +3,10 @@ background-blur-radius = 18
 background-opacity = 0.88
 custom-shader = ~/.config/ghostty/shaders/space.glsl
 font-family = "AnnotationM Nerd Font Mono"
+font-style = Italic Upright
+font-style-bold = Bold Italic Upright
+font-style-italic = Italic
+font-style-bold-italic = Bold Italic
 font-size = 18
 keybind = shift+enter=text:\x1b\r
 keybind = global:cmd+/=toggle_quick_terminal

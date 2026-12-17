@@ -56,7 +56,10 @@
 - [SHOULD] Add body ONLY for complex changes
 
 ## Worktrees
-- [MUST] In a worktree: commit there; never push a `worktree-*` branch. I squash-merge the worktree branch into my branch and push it myself.
+- [MUST] Before creating a worktree, ask which branch to base it on (default: my current branch); never base it on `main` without my OK
+- [MUST] Run every git command for a worktree as `git -C <worktree-path> ...`; never rely on `cd`
+- [MUST] Commit in the worktree; never push a `worktree-*` branch
+- [MUST] When done, give me both options and let me pick: a patch (`git -C <worktree-path> diff --default-prefix <base>...HEAD > <name>.patch`, applied with `git apply <name>.patch`) or a squash merge (`git merge --squash <worktree-branch>` on my branch). I commit and push it myself.
 
 ## Golang
 - [MUST] Follow Effective Go practices

@@ -129,6 +129,26 @@ speak() {
     printf '%b' "${message}" | LC_ALL=C tr -cd '[:print:][:space:]' | say -v "Cellos" || return 0
 }
 
+# Plays an audio file. Does nothing when the file is missing or afplay is not installed.
+# A failed playback is not an error: sound is decoration. Forwards SIGTERM to afplay so stopping
+# a background play_sound cuts audio immediately instead of orphaning afplay.
+play_sound() {
+    local sound_path="${1}" \
+          player_pid="" \
+          prev_term
+
+    [[ -f "${sound_path}" ]] && is_command "afplay" || return 0
+
+    prev_term="$(trap -p TERM)"
+    trap '[[ -z "${player_pid}" ]] || kill "${player_pid}" 2> /dev/null || true' TERM
+    afplay "${sound_path}" &
+    player_pid="$!"
+    wait "${player_pid}" 2> /dev/null || true
+
+    [[ -n "${prev_term}" ]] || { trap - TERM; return 0; }
+    eval "${prev_term}"
+}
+
 url_decode() {
     local url_encoded="${1//+/ }"        # Replace + with a space.
 

@@ -12,6 +12,16 @@ _animation_clock_init() {
     readonly ANIMATION_BLINK_MS=120
     # How often the line, and then the art, turn to the text style while they flicker.
     readonly ANIMATION_FLICKERS=2
+    # Milliseconds per row as the settled logo slides up to collapse the blank headroom.
+    readonly ANIMATION_SLIDE_MS=35
+    # Blank lines kept above the settled logo after sliding up.
+    readonly ANIMATION_TOP_PADDING=3
+    # When 1, animation_play leaves the eye cycle to the caller (e.g. progress_confirm).
+    ANIMATION_DEFER_EYES=0
+    # Milliseconds the settled logo holds neutral open eyes at the top before its first expression.
+    readonly ANIMATION_EYE_HOLD_MS=250
+    # Milliseconds per tick in ANIMATION_EYE_CYCLE.
+    readonly ANIMATION_EYE_TICK_MS=100
 
     # When the last wait was due to end, in microseconds, see animation_wait.
     ANIMATION_DUE=0
@@ -58,6 +68,8 @@ animation_play() {
     landed="${REPLY}"
     _animation_shadow
 
+    animation_pointer_push
+
     # The canvas with what is there from the start makes the room that every frame is drawn over.
     animation_frame 0 bar
     printf '%s' "${REPLY}" >&2
@@ -65,7 +77,75 @@ animation_play() {
     _animation_play_pieces "${landed}"
     _animation_flicker "${landed}" bar flash
     _animation_flicker "${landed}" none none "${ANIMATION_STYLE_TEXT}"
+    _animation_play_final "${landed}"
+
+    animation_pointer_pop
+}
+
+# usage: _animation_play_final <landed>
+# A step of animation_play: draws the settled art, slides it smoothly up to collapse the leading
+# blank headroom rows, and plays Beat 1 of the eye expression cycle when a piece has ◉ at scale 2.
+_animation_play_final() {
+    local landed="${1}"
+
     _animation_draw 0 "${landed}" final
+    _animation_slide_up
+    _animation_play_eyes
+}
+
+# A step of _animation_play_final: smoothly slides the settled logo up row by row until only
+# ANIMATION_TOP_PADDING blank line(s) remain above it.
+_animation_slide_up() {
+    local body \
+          prev_rows \
+          pad \
+          wait_ms
+
+    _animation_settled_frame "${ANIMATION_EYES_OPEN}"
+    body="${REPLY}"
+    (( ANIMATION_SETTLED_ROWS > 0 && ANIMATION_SETTLED_LEADING > ANIMATION_TOP_PADDING )) || return 0
+
+    animation_canvas_height
+    prev_rows="${REPLY}"
+    animation_wait "${ANIMATION_SLIDE_MS}"
+
+    for (( pad = ANIMATION_SETTLED_LEADING - 1; pad >= ANIMATION_TOP_PADDING; pad-- )); do
+        wait_ms="${ANIMATION_SLIDE_MS}"
+        (( pad > ANIMATION_TOP_PADDING )) || wait_ms=0
+        _animation_draw_settled "${wait_ms}" "${prev_rows}" "${pad}" "${body}"
+        prev_rows=$(( pad + ANIMATION_SETTLED_ROWS ))
+    done
+}
+
+# A step of _animation_play_final: once the settled logo is at the top, plays Beat 1 of
+# ANIMATION_EYE_CYCLE (surprised -> glance right/left -> blink -> wink -> happy) then rests open,
+# unless ANIMATION_DEFER_EYES=1 hands eye animation to an interactive prompt.
+_animation_play_eyes() {
+    local top_pad="${ANIMATION_TOP_PADDING}" \
+          rows \
+          index \
+          entry \
+          glyphs \
+          duration
+
+    (( ANIMATION_DEFER_EYES == 0 )) || return 0
+    _animation_has_eyes || return 0
+    (( ANIMATION_SETTLED_ROWS > 0 )) || return 0
+    (( ANIMATION_SETTLED_LEADING >= top_pad )) || top_pad="${ANIMATION_SETTLED_LEADING}"
+    rows=$(( ANIMATION_SETTLED_ROWS + top_pad ))
+
+    animation_wait "${ANIMATION_EYE_HOLD_MS}"
+
+    for (( index = 0; index < ANIMATION_EYE_BEAT1_STEPS; index++ )); do
+        entry="${ANIMATION_EYE_CYCLE[index]}"
+        glyphs="${entry%%:*}"
+        duration="${entry##*:}"
+        _animation_settled_frame "${glyphs}"
+        _animation_draw_settled "$(( duration * ANIMATION_EYE_TICK_MS ))" "${rows}" "${top_pad}" "${REPLY}"
+    done
+
+    _animation_settled_frame "${ANIMATION_EYES_OPEN}"
+    _animation_draw_settled 0 "${rows}" "${top_pad}" "${REPLY}"
 }
 
 # usage: _animation_landed  (REPLY: the frame the last piece to land rests from)

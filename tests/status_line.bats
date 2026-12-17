@@ -10,7 +10,7 @@ setup() {
     export XDG_CACHE_HOME="${TEST_DIR}/cache"
 
     # shellcheck disable=SC1091
-    source "${BATS_TEST_DIRNAME}/../stow/.config/claude/status_line.sh"
+    source "${BATS_TEST_DIRNAME}/../harness/scripts/status_line.sh"
 }
 
 # Writes an executable stub into TEST_DIR/bin, ahead of the real command on PATH.
@@ -1030,7 +1030,7 @@ context_start() {
 
 @test "main: renders the model on a single line while the context is unknown, whatever the cost" {
     run bash -c "printf '%s' '{\"workspace\":{\"current_dir\":\"${TEST_DIR}\"},\"model\":{\"display_name\":\"Opus\"},\"cost\":{\"total_cost_usd\":0.42}}' \
-        | NO_COLOR=1 '${BATS_TEST_DIRNAME}/../stow/.config/claude/status_line.sh'"
+        | NO_COLOR=1 '${BATS_TEST_DIRNAME}/../harness/scripts/status_line.sh'"
 
     [ "${status}" -eq 0 ]
     [[ "${output}" == *" ${icon_model} Opus "* ]]
@@ -1039,7 +1039,7 @@ context_start() {
 
 @test "main: puts the session time, the model and the effort level side by side" {
     run bash -c "printf '%s' '{\"workspace\":{\"current_dir\":\"${TEST_DIR}\"},\"model\":{\"display_name\":\"Opus\"},\"effort\":{\"level\":\"high\"},\"cost\":{\"total_duration_ms\":527000}}' \
-        | NO_COLOR=1 '${BATS_TEST_DIRNAME}/../stow/.config/claude/status_line.sh'"
+        | NO_COLOR=1 '${BATS_TEST_DIRNAME}/../harness/scripts/status_line.sh'"
 
     [ "${status}" -eq 0 ]
     [[ "${output}" == *" ${icon_duration} 8m 47s  ${icon_model} Opus  ${icon_effort} high "* ]]
@@ -1047,7 +1047,7 @@ context_start() {
 
 @test "main: adds the rate limits to the second line only when the JSON has rate_limits" {
     run bash -c "printf '%s' '{\"workspace\":{\"current_dir\":\"${TEST_DIR}\"},\"rate_limits\":{\"five_hour\":{\"used_percentage\":23,\"resets_at\":4102444800},\"seven_day\":{\"used_percentage\":41,\"resets_at\":4102444800}}}' \
-        | NO_COLOR=1 '${BATS_TEST_DIRNAME}/../stow/.config/claude/status_line.sh'"
+        | NO_COLOR=1 '${BATS_TEST_DIRNAME}/../harness/scripts/status_line.sh'"
 
     [ "${status}" -eq 0 ]
     [ "${#lines[@]}" -eq 2 ]
@@ -1059,7 +1059,7 @@ context_start() {
     unset NO_COLOR
 
     run bash -c "printf '%s' '{\"workspace\":{\"current_dir\":\"${TEST_DIR}\"},\"model\":{\"display_name\":\"Opus\"},\"context_window\":{\"used_percentage\":42},\"cost\":{\"total_cost_usd\":0.42}}' \
-        | COLUMNS=120 '${BATS_TEST_DIRNAME}/../stow/.config/claude/status_line.sh'"
+        | COLUMNS=120 '${BATS_TEST_DIRNAME}/../harness/scripts/status_line.sh'"
 
     [ "${status}" -eq 0 ]
     [ "${#lines[@]}" -eq 2 ]
@@ -1075,7 +1075,7 @@ context_start() {
     printf '%s\n' '{"type":"assistant","message":{"id":"a","usage":{"output_tokens":2500}}}' > "${transcript}"
 
     run bash -c "printf '%s' '{\"workspace\":{\"current_dir\":\"${TEST_DIR}\"},\"transcript_path\":\"${transcript}\",\"context_window\":{\"used_percentage\":42,\"current_usage\":{\"input_tokens\":84320,\"output_tokens\":1200}},\"cost\":{\"total_cost_usd\":0.42}}' \
-        | NO_COLOR=1 '${BATS_TEST_DIRNAME}/../stow/.config/claude/status_line.sh'"
+        | NO_COLOR=1 '${BATS_TEST_DIRNAME}/../harness/scripts/status_line.sh'"
 
     [ "${status}" -eq 0 ]
     [[ "${lines[1]}" == *" 84K · ↑ 1K (3K) · ${icon_cost} \$0.42" ]]
@@ -1085,7 +1085,7 @@ context_start() {
     touch "${TEST_DIR}/composer.json" "${TEST_DIR}/package.json"
 
     run bash -c "printf '%s' '{\"workspace\":{\"current_dir\":\"${TEST_DIR}\"},\"model\":{\"display_name\":\"Opus\"},\"effort\":{\"level\":\"high\"},\"context_window\":{\"used_percentage\":42},\"cost\":{\"total_cost_usd\":1.5,\"total_duration_ms\":527000},\"rate_limits\":{\"five_hour\":{\"used_percentage\":23,\"resets_at\":4102444800},\"seven_day\":{\"used_percentage\":41,\"resets_at\":4102444800}}}' \
-        | '${BATS_TEST_DIRNAME}/../stow/.config/claude/status_line.sh'"
+        | '${BATS_TEST_DIRNAME}/../harness/scripts/status_line.sh'"
 
     [ "${status}" -eq 0 ]
     [[ "${output}" == *"${icon_context} ▰▰▰▰▱▱▱▱▱▱ 42"* ]]
@@ -1102,7 +1102,7 @@ context_start() {
     payload="{\"workspace\":{\"current_dir\":\"${TEST_DIR}\"},\"model\":{\"id\":\"gemini-4\",\"display_name\":\"Gemini 4\",\"effort\":\"high\"},\"context_window\":{\"used_percentage\":14.24,\"context_window_size\":1048576,\"total_output_tokens\":61074,\"current_usage\":{\"input_tokens\":63382,\"cache_read_input_tokens\":20857,\"output_tokens\":346}},\"cost\":{\"total_usd\":0.42},\"quota\":{\"gemini-5h\":{\"remaining_fraction\":0.77,\"reset_in_seconds\":5880},\"gemini-weekly\":{\"remaining_fraction\":0.59,\"reset_in_seconds\":86400}},\"terminal_width\":120}"
 
     run bash -c "unset COLUMNS; printf '%s' '${payload}' \
-        | NO_COLOR=1 '${BATS_TEST_DIRNAME}/../stow/.config/claude/status_line.sh'"
+        | NO_COLOR=1 '${BATS_TEST_DIRNAME}/../harness/scripts/status_line.sh'"
 
     [ "${status}" -eq 0 ]
     [ "${#lines[@]}" -eq 2 ]
@@ -1112,4 +1112,20 @@ context_start() {
     [[ "${lines[1]}" == *" 84K · ↑ 346 (61K) · ${icon_cost} \$0.42" ]]
     [ "$(visible_width "${lines[0]}")" -eq "$((120 - right_margin))" ]
     [ "$(visible_width "${lines[1]}")" -eq "$((120 - right_margin))" ]
+}
+
+@test "main: renders an API-authenticated Claude payload without rate_limits cleanly" {
+    local payload
+
+    payload="{\"workspace\":{\"current_dir\":\"${TEST_DIR}\"},\"model\":{\"display_name\":\"Opus 5.5\"},\"context_window\":{\"used_percentage\":52,\"context_window_size\":1000000,\"current_usage\":{\"input_tokens\":520000,\"output_tokens\":1200}},\"cost\":{\"total_cost_usd\":77.65,\"total_duration_ms\":1747066745}}"
+
+    run bash -c "printf '%s' '${payload}' \
+        | COLUMNS=120 NO_COLOR=1 '${BATS_TEST_DIRNAME}/../harness/scripts/status_line.sh'"
+
+    [ "${status}" -eq 0 ]
+    [ "${#lines[@]}" -eq 2 ]
+    [[ "${lines[0]}" == *" ${icon_duration} 485h 17m  ${icon_model} Opus 5.5 "* ]]
+    [[ "${lines[1]}" != *"5h "* ]]
+    [[ "${lines[1]}" != *"7d "* ]]
+    [[ "${lines[1]}" == *"${icon_context} ▰▰▰▰▰▱▱▱▱▱ 52.0% 520K · ↑ 1K · ${icon_cost} \$77.65" ]]
 }

@@ -1,7 +1,7 @@
 define displayProjectLogo
     # http://patorjk.com/software/taag/#p=testall&f=Slant&t=.dotfiles
     printf "${1}"
-    cat assets/logo.txt 2> /dev/null || echo $(PROJECT_NAME)
+    cat assets/logo/logo.txt 2> /dev/null || echo $(PROJECT_NAME)
     printf "${NO_CLR}\n"
 endef
 

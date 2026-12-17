@@ -20,7 +20,7 @@ Please follow these instructions to set up your Mac.
    ```
     The script might be failing due to the missing command line developer tools installation, so please install it first, then run the script again.
 
-    ![developer_tools.png](assets/developer_tools.png)
+    ![developer_tools.png](assets/img/developer_tools.png)
 2. Prerequisites
     We will use `make` for the installation to get help
 

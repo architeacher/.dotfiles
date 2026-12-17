@@ -2,38 +2,44 @@
 # Dispatches one bounded task to an executor model and prints a report for the
 # orchestrator to validate. See ../SKILL.md for the loop.
 #
-# Self-contained on purpose: it runs from ~/.config/claude/skills/delegation/,
+# Self-contained on purpose: it runs from a stowed skills/delegation/ symlink,
 # outside the dotfiles repository, so scripts/common.sh is not available.
 #
 # Usage: delegate.sh [options] [--] <task...>
 #        delegate.sh [options] - < spec.md
 #
 # Options:
-#   -x, --executor <name>    auto (default), pi, opencode, codex or claude. auto takes pi
-#                            when it is installed and has credentials, then opencode,
-#                            then any installed executor inside tuios.
-#   -v, --via <transport>    direct (default): headless subprocess. tuios: the executor
-#                            runs interactively in a tuios pane; you answer its prompts.
-#   -m, --model <id>         executor model id (defaults below)
-#   -s, --session <id>       continue an executor session (feedback round)
-#   -t, --thinking <level>   pi only: off, minimal, low, medium, high, xhigh, max
-#   -r, --read-only          analysis only: read tools, no edits; the report says whether
-#                            the tree changed anyway
-#   -T, --timeout <dur>      direct transport: stop the executor after <dur> (default 30m;
-#                            seconds, or <n>s, <n>m, <n>h)
-#   -h, --help               this text
+#   -x, --executor <name>        auto (default), pi, opencode, codex, claude or agy.
+#                                auto takes pi when it is installed and has credentials,
+#                                then opencode, then any installed executor inside tuios.
+#   -v, --via <transport>        direct (default): headless subprocess. tuios: the executor
+#                                runs interactively in a tuios pane; you answer its prompts.
+#   -m, --model <id>             executor model id (defaults below)
+#   --target <executor[:model]>  target executor and optional model; repeat for multi-target
+#                                runs (cannot be combined with --executor or --model)
+#   --mode <auto|parallel|fallback>
+#                                multi-target mode: auto runs parallel for --read-only and
+#                                fallback for edits; parallel requires --read-only
+#   -s, --session <id>           continue an executor session (feedback round)
+#   -e, --effort <level>         reasoning effort for pi, agy and claude (alias: --thinking)
+#   -t, --thinking <level>       alias for --effort (pi default: medium)
+#   -r, --read-only              analysis only: read tools, no edits; the report says whether
+#                                the tree changed anyway
+#   -T, --timeout <dur>          direct transport: stop the executor after <dur> (default 30m;
+#                                seconds, or <n>s, <n>m, <n>h)
+#   -h, --help                   this text
 #
 # Default models: pi zai/glm-5.3, opencode zai-coding-plan/glm-5.3, codex its own
-# default, claude sonnet. Override with DELEGATE_PI_MODEL, DELEGATE_OPENCODE_MODEL,
-# DELEGATE_CODEX_MODEL, DELEGATE_CLAUDE_MODEL.
+# default, claude sonnet, agy its own default. Override with DELEGATE_PI_MODEL,
+# DELEGATE_OPENCODE_MODEL, DELEGATE_CODEX_MODEL, DELEGATE_CLAUDE_MODEL, DELEGATE_AGY_MODEL.
 #
-# Environment: DELEGATE_EXECUTOR, DELEGATE_VIA, DELEGATE_THINKING, DELEGATE_TIMEOUT
-# (default 30m), DELEGATE_KILL_GRACE (seconds between SIGTERM and SIGKILL, default 10),
-# DELEGATE_STATE_DIR (default ${TMPDIR}/delegate), DELEGATE_CODEX_SANDBOX
-# (default workspace-write), DELEGATE_TUIOS_EXECUTOR, DELEGATE_TUIOS_SESSION (default: the
-# current tuios session, else "delegate"), DELEGATE_TUIOS_TIMEOUT_MS (default 1800000),
-# DELEGATE_TUIOS_LINES (default 400), and the provider key the executor needs, e.g.
-# ZAI_API_KEY for zai/*.
+# Environment: DELEGATE_EXECUTOR, DELEGATE_VIA, DELEGATE_MODE, DELEGATE_EFFORT,
+# DELEGATE_THINKING, DELEGATE_TIMEOUT (default 30m), DELEGATE_KILL_GRACE (seconds between
+# SIGTERM and SIGKILL, default 10), DELEGATE_STATE_DIR (default ${TMPDIR}/delegate),
+# DELEGATE_CODEX_SANDBOX (default workspace-write), DELEGATE_AGY_MODE (default auto),
+# DELEGATE_TUIOS_EXECUTOR, DELEGATE_TUIOS_SESSION (default: the current tuios session,
+# else "delegate"), DELEGATE_TUIOS_TIMEOUT_MS (default 1800000), DELEGATE_TUIOS_LINES
+# (default 400), and the provider key the executor needs, e.g. ZAI_API_KEY for zai/*.
 #
 # A run that fails or times out keeps its files (the executor's stdout and stderr) in a
 # run.* directory under DELEGATE_STATE_DIR; the report names it.
@@ -48,15 +54,18 @@ set -Eeuo pipefail
 SKILL_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 readonly SKILL_DIR
 readonly EXECUTOR_PROMPT="${SKILL_DIR}/executor-prompt.md"
-readonly EXECUTORS="pi opencode codex claude"
+readonly EXECUTORS="pi opencode codex claude agy"
 readonly DEFAULT_PI_MODEL="zai/glm-5.3"
 readonly DEFAULT_OPENCODE_MODEL="zai-coding-plan/glm-5.3"
 readonly DEFAULT_CLAUDE_MODEL="sonnet"
 readonly DEFAULT_CODEX_SANDBOX="workspace-write"
+readonly DEFAULT_AGY_MODE="auto"
+readonly PI_DEFAULT_THINKING="medium"
 readonly PI_READ_ONLY_TOOLS="read,grep,find,ls"
 readonly CLAUDE_READ_ONLY_TOOLS="Read,Grep,Glob"
 readonly OPENCODE_READ_ONLY_AGENT="plan"
 readonly CODEX_READ_ONLY_SANDBOX="read-only"
+readonly AGY_READ_ONLY_MODE="plan"
 readonly CODEX_THREAD_EVENT="thread.started"
 readonly HEADLESS_EXCLUDED_TOOLS="ask_question"
 readonly TUIOS_NAME_PREFIX="dlg-"
@@ -83,44 +92,85 @@ readonly EXIT_HUP=129
 readonly EXIT_INT=130
 readonly EXIT_TERM=143
 
-# jq: the events of pi's stream the report is built from, as one array. A line that is not
-# a JSON object is dropped, so a stray line on stdout does not cost the whole report. Only
-# the session header and the finished messages are kept; the stream also carries every delta.
-readonly PI_EVENTS_FILTER='[ inputs | fromjson? | objects | select(.type == "session" or .type == "message_end") ]'
-# jq over those events: the id of the session header.
-readonly PI_SESSION_FILTER='[ .[] | select(.type == "session") | .id ] | first // empty'
-# jq over those events: every assistant text part, blank-line separated.
-readonly PI_RESULT_FILTER='
-    [ .[] | select(.type == "message_end" and .message.role == "assistant") | .message.content
-      | if type == "string" then . else [ .[]? | select(.type? == "text") | .text ] | join("\n") end
-      | select(length > 0) ]
-    | join("\n\n")'
-# jq over those events: one line, fields split by the unit separator (0x1f):
-# the last assistant message's stopReason, provider/model and errorMessage, plus the token
-# and cost totals over every assistant message.
-# shellcheck disable=SC2016 # $all is a jq variable, not a shell expansion
-readonly PI_OUTCOME_FILTER='
-    [ .[] | select(.type == "message_end" and .message.role == "assistant") | .message ]
-    | select(length > 0) | . as $all | last
-    | [ (.stopReason // ""),
-        (if .provider then "\(.provider)/\(.model // "")" else (.model // "") end),
-        ($all | map(.usage.input // 0) | add),
-        ($all | map(.usage.output // 0) | add),
-        ((($all | map(.usage.cost.total // 0) | add) * 1000000 | round) / 1000000),
-        (.errorMessage // "" | gsub("\n"; " ")) ]
-    | map(tostring) | join("\u001f")'
+# Single-pass jq over pi's NDJSON stream: line 1 is unit-separated (0x1f) metadata
+# (session_id, has_assistant, stopReason, provider/model, input, output, cost, errorMessage),
+# followed by a newline and the concatenated assistant text when present. Stray non-JSON
+# lines are skipped so noise on stdout never voids the report.
+# shellcheck disable=SC2016 # $ev/$sid/$all/$text/$last/$meta are jq variables, not shell expansions
+readonly PI_COLLECT_FILTER='
+    [ inputs | fromjson? | objects | select(.type == "session" or .type == "message_end") ] as $ev
+    | ($ev | [ .[] | select(.type == "session") | .id ] | first // "" | tostring | gsub("[\r\n\u001f]"; " ")) as $sid
+    | ($ev | [ .[] | select(.type == "message_end" and .message.role == "assistant") | .message ]) as $all
+    | ($all | [ .[] | .content
+        | if type == "string" then . else [ .[]? | select(.type? == "text") | .text ] | join("\n") end
+        | select(length > 0) ] | join("\n\n")) as $text
+    | (if ($all | length) > 0 then
+         ($all | last) as $last
+         | [ $sid, "1",
+             ($last.stopReason // ""),
+             (if $last.provider then "\($last.provider)/\($last.model // "")" else ($last.model // "") end),
+             ($all | map(.usage.input // 0) | add),
+             ($all | map(.usage.output // 0) | add),
+             ((($all | map(.usage.cost.total // 0) | add) * 1000000 | round) / 1000000),
+             ($last.errorMessage // "" | gsub("[\r\n\u001f]"; " ")) ]
+       else
+         [ $sid, "0", "", "", "", "", "", "" ]
+       end | map(tostring) | join("\u001f")) as $meta
+    | if ($text | length) > 0 then "\($meta)\n\($text)" else $meta end'
 
-DELEGATE_THINKING="${DELEGATE_THINKING:-medium}"
+# Single-pass jq over claude's `--output-format json` envelope: line 1 is unit-separated
+# metadata (session_id, is_error, subtype, actual_models, input_tokens, output_tokens,
+# total_cost_usd), followed by a newline and `.result` when present.
+# shellcheck disable=SC2016 # $obj/$text/$meta are jq variables, not shell expansions
+readonly CLAUDE_COLLECT_FILTER='
+    [ inputs | fromjson? | objects ] | last // empty | . as $obj
+    | ($obj.result // "" | if type == "string" then . else tostring end) as $text
+    | [ ($obj.session_id // "" | tostring | gsub("[\r\n\u001f]"; " ")),
+        (if $obj.is_error == true then "1" else "0" end),
+        ($obj.subtype // "" | tostring | gsub("[\r\n\u001f]"; " ")),
+        (($obj.modelUsage // {} | if type == "object" then keys | join(", ") else "" end) | gsub("[\r\n\u001f]"; " ")),
+        ($obj.usage.input_tokens // ""),
+        ($obj.usage.output_tokens // ""),
+        ($obj.total_cost_usd // "") ]
+      | map(tostring) | join("\u001f") as $meta
+    | if ($text | length) > 0 then "\($meta)\n\($text)" else $meta end'
+
+# Single-pass jq over agy's `--output-format json` envelope: line 1 is unit-separated
+# metadata (conversation_id, status, model, input_tokens, output_tokens, thinking_tokens,
+# error), followed by a newline and `.response` when present.
+# shellcheck disable=SC2016 # $obj/$text/$meta are jq variables, not shell expansions
+readonly AGY_COLLECT_FILTER='
+    [ inputs | fromjson? | objects ] | last // empty | . as $obj
+    | ($obj.response // "" | if type == "string" then . else tostring end) as $text
+    | [ ($obj.conversation_id // "" | tostring | gsub("[\r\n\u001f]"; " ")),
+        ($obj.status // "" | tostring | gsub("[\r\n\u001f]"; " ")),
+        ($obj.model // "" | tostring | gsub("[\r\n\u001f]"; " ")),
+        ($obj.usage.input_tokens // ""),
+        ($obj.usage.output_tokens // ""),
+        ($obj.usage.thinking_tokens // ""),
+        ($obj.error // "" | tostring | gsub("[\r\n\u001f]"; " ")) ]
+      | map(tostring) | join("\u001f") as $meta
+    | if ($text | length) > 0 then "\($meta)\n\($text)" else $meta end'
+
+effort="${DELEGATE_EFFORT:-${DELEGATE_THINKING:-}}"
+effort_explicit=false
+[[ -z "${effort}" ]] || effort_explicit=true
+
 DELEGATE_TIMEOUT="${DELEGATE_TIMEOUT:-${DEFAULT_TIMEOUT}}"
 DELEGATE_KILL_GRACE="${DELEGATE_KILL_GRACE:-${DEFAULT_KILL_GRACE}}"
 DELEGATE_STATE_DIR="${DELEGATE_STATE_DIR:-${TMPDIR:-/tmp}/delegate}"
+DELEGATE_AGY_MODE="${DELEGATE_AGY_MODE:-${DEFAULT_AGY_MODE}}"
 DELEGATE_TUIOS_SESSION="${DELEGATE_TUIOS_SESSION:-${TUIOS_SESSION:-${TUIOS_DEFAULT_SESSION}}}"
 DELEGATE_TUIOS_TIMEOUT_MS="${DELEGATE_TUIOS_TIMEOUT_MS:-1800000}"
 DELEGATE_TUIOS_LINES="${DELEGATE_TUIOS_LINES:-400}"
 
 executor="${DELEGATE_EXECUTOR:-auto}"
+executor_explicit=false
 via="${DELEGATE_VIA:-direct}"
+mode="${DELEGATE_MODE:-auto}"
 model=""
+model_explicit=false
+targets=()
 read_only=false
 resume=false
 session_id=""
@@ -128,6 +178,7 @@ agent_state=""
 blocked=false
 task=""
 run_dir=""
+multi_dir=""
 result_file=""
 executor_status="${EXIT_OK}"
 timeout_seconds=""
@@ -143,6 +194,9 @@ tree_before=""
 read_only_check=""
 child_pid=""
 watchdog_pid=""
+multi_pids=()
+tuios_args=()
+tuios_env_args=()
 
 usage() {
     sed -n '/^# Usage:/,/^#       129/p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'
@@ -181,6 +235,7 @@ parse_args() {
             -x|--executor)
                 [[ $# -ge 2 ]] || usage_error "${1} needs a value"
                 executor="${2}"
+                executor_explicit=true
                 shift 2
                 ;;
             -v|--via)
@@ -191,6 +246,17 @@ parse_args() {
             -m|--model)
                 [[ $# -ge 2 ]] || usage_error "${1} needs a value"
                 model="${2}"
+                model_explicit=true
+                shift 2
+                ;;
+            --target)
+                [[ $# -ge 2 ]] || usage_error "${1} needs a value"
+                targets+=("${2}")
+                shift 2
+                ;;
+            --mode)
+                [[ $# -ge 2 ]] || usage_error "${1} needs a value"
+                mode="${2}"
                 shift 2
                 ;;
             -s|--session)
@@ -199,9 +265,10 @@ parse_args() {
                 resume=true
                 shift 2
                 ;;
-            -t|--thinking)
+            -e|--effort|-t|--thinking)
                 [[ $# -ge 2 ]] || usage_error "${1} needs a value"
-                DELEGATE_THINKING="${2}"
+                effort="${2}"
+                effort_explicit=true
                 shift 2
                 ;;
             -T|--timeout)
@@ -296,6 +363,30 @@ default_model() {
         opencode) printf '%s\n' "${DELEGATE_OPENCODE_MODEL:-${DEFAULT_OPENCODE_MODEL}}" ;;
         codex) printf '%s\n' "${DELEGATE_CODEX_MODEL:-}" ;;
         claude) printf '%s\n' "${DELEGATE_CLAUDE_MODEL:-${DEFAULT_CLAUDE_MODEL}}" ;;
+        agy) printf '%s\n' "${DELEGATE_AGY_MODEL:-}" ;;
+    esac
+}
+
+pi_thinking() {
+    printf '%s\n' "${effort:-${PI_DEFAULT_THINKING}}"
+}
+
+# Maps the unified effort/thinking vocabulary onto agy's --effort values.
+agy_effort() {
+    case "${effort}" in
+        off) printf 'none\n' ;;
+        minimal) printf 'low\n' ;;
+        *) printf '%s\n' "${effort}" ;;
+    esac
+}
+
+# Maps the unified effort/thinking vocabulary onto claude's --effort values; empty skips the flag.
+claude_effort() {
+    case "${effort}" in
+        off|none|'') ;;
+        minimal) printf 'low\n' ;;
+        xhigh) printf 'max\n' ;;
+        *) printf '%s\n' "${effort}" ;;
     esac
 }
 
@@ -347,7 +438,7 @@ resolve_tuios_executor() {
     tuios_reachable || abort "tuios daemon is not running: start a tuios session first"
 
     executor="${DELEGATE_TUIOS_EXECUTOR:-$(first_installed_executor)}" ||
-        abort "tuios is running but no executor is installed: install pi, opencode, codex or claude"
+        abort "tuios is running but no executor is installed: install pi, opencode, codex, claude or agy"
 }
 
 resolve_auto() {
@@ -367,7 +458,7 @@ resolve_auto() {
     elif is_command pi; then
         abort "$(credentials_hint); opencode and tuios are not available either"
     else
-        abort "no executor found: install pi or opencode, start tuios, or pass --executor codex|claude"
+        abort "no executor found: install pi or opencode, start tuios, or pass --executor codex|claude|agy"
     fi
 }
 
@@ -447,8 +538,17 @@ prefixed_task() {
 cleanup() {
     trap '' HUP INT TERM
 
+    local pid
+    for pid in ${multi_pids[@]+"${multi_pids[@]}"}; do
+        kill -TERM "${pid}" 2>/dev/null || true
+    done
+    for pid in ${multi_pids[@]+"${multi_pids[@]}"}; do
+        wait "${pid}" 2>/dev/null || true
+    done
+
     [[ -z "${child_pid}" ]] || stop_group
     [[ -z "${watchdog_pid}" ]] || kill -KILL -- "-${watchdog_pid}" 2>/dev/null || true
+    [[ -z "${multi_dir}" ]] || rm -rf "${multi_dir}"
     [[ -n "${run_dir}" && "${keep_run}" == false ]] || return 0
 
     rm -rf "${run_dir}"
@@ -573,14 +673,9 @@ watched() {
 
 # --- direct executors -----------------------------------------------------------
 
-# Runs a jq filter over the events kept from pi's stream.
-pi_query() {
-    jq -Rrn "${PI_EVENTS_FILTER} | ${1}" "${run_dir}/stdout" 2>/dev/null
-}
-
-# Fails the round on evidence from the event stream. An exit code or a timeout that already
-# failed it keeps its own reason.
-pi_fail() {
+# Fails the round on evidence from a structured output stream. An exit code or a timeout
+# that already failed it keeps its own reason.
+fail_round() {
     [[ "${executor_status}" -eq "${EXIT_OK}" ]] || return 0
 
     executor_status="${EXIT_FAILURE}"
@@ -588,37 +683,50 @@ pi_fail() {
     [[ -n "${executor_error}" ]] || executor_error="${2}"
 }
 
-# The outcome lives in pi's event stream, not in its exit code: after a provider error pi
-# exits 0 with stopReason "error" on its last assistant message.
-pi_collect() {
-    local stream_session outcome newline=$'\n'
-    local stop_reason served usage_in usage_out usage_cost error_message
+append_executor_error() {
+    local newline=$'\n'
 
-    stream_session="$(pi_query "${PI_SESSION_FILTER}")" || stream_session=""
-    [[ -z "${stream_session}" ]] || session_id="${stream_session}"
+    [[ -n "${1}" ]] || return 0
+    executor_error="${executor_error:+${executor_error}${newline}}${1}"
+}
+
+# The outcome lives in pi's event stream, not in its exit code: after a provider error pi
+# exits 0 with stopReason "error" on its last assistant message. One jq pass extracts both
+# metadata (line 1) and the concatenated assistant text (lines 2..N).
+pi_collect() {
+    local parsed="${run_dir}/parsed" meta=""
+    local stream_session="" has_assistant="0" stop_reason="" served=""
+    local usage_in="" usage_out="" usage_cost="" error_message=""
 
     result_file="${run_dir}/result"
-    pi_query "${PI_RESULT_FILTER}" > "${result_file}" || : > "${result_file}"
+    jq -Rrn "${PI_COLLECT_FILTER}" "${run_dir}/stdout" > "${parsed}" 2>/dev/null || : > "${parsed}"
 
-    outcome="$(pi_query "${PI_OUTCOME_FILTER}")" || outcome=""
-    [[ -n "${outcome}" ]] || {
-        pi_fail "no assistant message" "pi exited 0 without an assistant message in its event stream"
+    if IFS= read -r meta < "${parsed}"; then
+        IFS=$'\x1f' read -r stream_session has_assistant stop_reason served usage_in usage_out usage_cost error_message <<< "${meta}"
+        tail -n +2 "${parsed}" > "${result_file}"
+    else
+        : > "${result_file}"
+    fi
+
+    [[ -z "${stream_session}" ]] || session_id="${stream_session}"
+
+    [[ "${has_assistant}" == "1" ]] || {
+        fail_round "no assistant message" "pi exited 0 without an assistant message in its event stream"
 
         return 0
     }
 
-    IFS=$'\x1f' read -r stop_reason served usage_in usage_out usage_cost error_message <<< "${outcome}"
     actual_model="${served}"
     usage_line="${usage_in} in, ${usage_out} out, cost ${usage_cost}"
     # A provider error joins what is already known, such as the watchdog's account of a timeout.
-    [[ -z "${error_message}" ]] || executor_error="${executor_error:+${executor_error}${newline}}${error_message}"
+    append_executor_error "${error_message}"
 
     case " ${PI_FAILED_STOP_REASONS} " in
         *" ${stop_reason} "*) ;;
         *) return 0 ;;
     esac
 
-    pi_fail "stopReason ${stop_reason}" "pi ended with stopReason ${stop_reason}"
+    fail_round "stopReason ${stop_reason}" "pi ended with stopReason ${stop_reason}"
 }
 
 run_pi() {
@@ -626,7 +734,7 @@ run_pi() {
 
     local -a args=(-p --mode json --no-approve --no-mcp --no-extensions --no-skills --no-prompt-templates
                    --model "${model}"
-                   --thinking "${DELEGATE_THINKING}"
+                   --thinking "$(pi_thinking)"
                    --exclude-tools "${HEADLESS_EXCLUDED_TOOLS}"
                    --append-system-prompt "${EXECUTOR_PROMPT}"
                    --session-dir "${DELEGATE_STATE_DIR}/sessions"
@@ -690,9 +798,49 @@ run_codex() {
     [[ "${resume}" == true ]] || session_id="$(codex_thread_id)"
 }
 
+claude_collect() {
+    local parsed="${run_dir}/parsed" meta=""
+    local parsed_session="" is_error="0" subtype="" served=""
+    local usage_in="" usage_out="" usage_cost=""
+
+    jq -Rrn "${CLAUDE_COLLECT_FILTER}" "${run_dir}/stdout" > "${parsed}" 2>/dev/null || : > "${parsed}"
+    [[ -s "${parsed}" ]] || return 0
+
+    IFS= read -r meta < "${parsed}" || return 0
+    IFS=$'\x1f' read -r parsed_session is_error subtype served usage_in usage_out usage_cost <<< "${meta}"
+
+    result_file="${run_dir}/result"
+    tail -n +2 "${parsed}" > "${result_file}"
+
+    [[ -z "${parsed_session}" ]] || session_id="${parsed_session}"
+    [[ -z "${served}" ]] || actual_model="${served}"
+
+    if [[ -n "${usage_in}" || -n "${usage_out}" ]]; then
+        usage_line="${usage_in:-0} in, ${usage_out:-0} out"
+        [[ -z "${usage_cost}" ]] || usage_line="${usage_line}, cost ${usage_cost}"
+    elif [[ -n "${usage_cost}" ]]; then
+        usage_line="cost ${usage_cost}"
+    fi
+
+    [[ "${is_error}" == "1" ]] || return 0
+
+    local detail=""
+    [[ -s "${result_file}" ]] && detail="$(cat "${result_file}")"
+    append_executor_error "${detail}"
+    fail_round "${subtype:-error}" "claude reported an error in its JSON output"
+}
+
 run_claude() {
-    local -a args=(-p --model "${model}" --permission-mode acceptEdits --output-format text
+    is_command jq || abort "jq is required for the claude executor"
+
+    local mapped_effort=""
+    local -a args=(-p --model "${model}" --permission-mode acceptEdits --output-format json
                    --append-system-prompt "$(contract_text)")
+
+    if [[ "${effort_explicit}" == true ]]; then
+        mapped_effort="$(claude_effort)"
+        [[ -z "${mapped_effort}" ]] || args+=(--effort "${mapped_effort}")
+    fi
 
     if [[ "${resume}" == true ]]; then
         args+=(--resume "${session_id}")
@@ -705,32 +853,119 @@ run_claude() {
     result_file="${run_dir}/stdout"
     printf '%s' "${task}" > "${run_dir}/task"
     watched env CLAUDE_QUIET=true claude "${args[@]}" <"${run_dir}/task" >"${run_dir}/stdout" 2>"${run_dir}/stderr"
+
+    claude_collect
+}
+
+agy_mode() {
+    [[ "${read_only}" == true ]] && {
+        printf '%s\n' "${AGY_READ_ONLY_MODE}"
+
+        return
+    }
+
+    printf '%s\n' "${DELEGATE_AGY_MODE}"
+}
+
+agy_collect() {
+    local parsed="${run_dir}/parsed" meta=""
+    local conv_id="" agy_status="" served=""
+    local usage_in="" usage_out="" usage_thinking="" err_msg=""
+
+    jq -Rrn "${AGY_COLLECT_FILTER}" "${run_dir}/stdout" > "${parsed}" 2>/dev/null || : > "${parsed}"
+    if [[ ! -s "${parsed}" ]]; then
+        [[ "${resume}" == true ]] || session_id="${UNKNOWN_SESSION}"
+
+        return 0
+    fi
+
+    IFS= read -r meta < "${parsed}" || {
+        [[ "${resume}" == true ]] || session_id="${UNKNOWN_SESSION}"
+
+        return 0
+    }
+    IFS=$'\x1f' read -r conv_id agy_status served usage_in usage_out usage_thinking err_msg <<< "${meta}"
+
+    result_file="${run_dir}/result"
+    tail -n +2 "${parsed}" > "${result_file}"
+
+    if [[ -n "${conv_id}" ]]; then
+        session_id="${conv_id}"
+    elif [[ "${resume}" == false ]]; then
+        session_id="${UNKNOWN_SESSION}"
+    fi
+
+    [[ -z "${served}" ]] || actual_model="${served}"
+
+    if [[ -n "${usage_in}" || -n "${usage_out}" ]]; then
+        usage_line="${usage_in:-0} in, ${usage_out:-0} out"
+        [[ -z "${usage_thinking}" || "${usage_thinking}" == "0" ]] || usage_line="${usage_line}, ${usage_thinking} thinking"
+    fi
+
+    append_executor_error "${err_msg}"
+
+    [[ -z "${agy_status}" || "${agy_status}" == "SUCCESS" ]] && return 0
+
+    fail_round "status ${agy_status}" "agy ended with status ${agy_status}"
+}
+
+run_agy() {
+    is_command jq || abort "jq is required for the agy executor"
+
+    local -a args=(--output-format json --disable-slash-commands --mode "$(agy_mode)")
+
+    [[ -n "${model}" ]] && args+=(--model "${model}")
+    [[ "${effort_explicit}" == true ]] && args+=(--effort "$(agy_effort)")
+    [[ "${resume}" == true ]] && args+=(--resume "${session_id}")
+
+    result_file="${run_dir}/stdout"
+    watched env AGY_QUIET=true CLAUDE_QUIET=true agy "${args[@]}" -p "$(prefixed_task)" \
+        </dev/null >"${run_dir}/stdout" 2>"${run_dir}/stderr"
+
+    agy_collect
 }
 
 # --- tuios transport ------------------------------------------------------------------
 
-# Interactive flags for the agent tuios starts in the pane; the contract travels in the prompt.
-tuios_agent_args() {
+# Interactive flags and env for the agent tuios starts in the pane; populated as arrays
+# directly so model ids or flags are never word-split or glob-expanded.
+build_tuios_agent_args() {
+    local mapped_effort=""
+    tuios_args=()
+    tuios_env_args=()
+
     case "${executor}" in
         pi)
-            printf -- '--model %s --no-approve' "${model}"
-            [[ "${read_only}" == true ]] && printf -- ' --tools %s' "${PI_READ_ONLY_TOOLS}"
+            tuios_args+=(--model "${model}" --no-approve)
+            [[ "${effort_explicit}" == true ]] && tuios_args+=(--thinking "$(pi_thinking)")
+            [[ "${read_only}" == true ]] && tuios_args+=(--tools "${PI_READ_ONLY_TOOLS}")
             ;;
         opencode)
-            printf -- '--model %s' "${model}"
-            [[ "${read_only}" == true ]] && printf -- ' --agent %s' "${OPENCODE_READ_ONLY_AGENT}"
+            tuios_args+=(--model "${model}")
+            [[ "${read_only}" == true ]] && tuios_args+=(--agent "${OPENCODE_READ_ONLY_AGENT}")
             ;;
         codex)
-            [[ -n "${model}" ]] && printf -- '--model %s' "${model}"
-            [[ "${read_only}" == true ]] && printf -- ' -s %s' "${CODEX_READ_ONLY_SANDBOX}"
+            [[ -n "${model}" ]] && tuios_args+=(--model "${model}")
+            [[ "${read_only}" == true ]] && tuios_args+=(-s "${CODEX_READ_ONLY_SANDBOX}")
             ;;
         claude)
-            printf -- '--model %s' "${model}"
-            [[ "${read_only}" == true ]] && printf -- ' --tools %s' "${CLAUDE_READ_ONLY_TOOLS}"
+            tuios_env_args+=(--env CLAUDE_QUIET=true)
+            tuios_args+=(--model "${model}")
+            if [[ "${effort_explicit}" == true ]]; then
+                mapped_effort="$(claude_effort)"
+                [[ -z "${mapped_effort}" ]] || tuios_args+=(--effort "${mapped_effort}")
+            fi
+            [[ "${read_only}" == true ]] && tuios_args+=(--tools "${CLAUDE_READ_ONLY_TOOLS}")
+            ;;
+        agy)
+            tuios_env_args+=(--env AGY_QUIET=true --env CLAUDE_QUIET=true)
+            [[ -n "${model}" ]] && tuios_args+=(--model "${model}")
+            [[ "${effort_explicit}" == true ]] && tuios_args+=(--effort "$(agy_effort)")
+            [[ "${read_only}" == true ]] && tuios_args+=(--mode "${AGY_READ_ONLY_MODE}")
             ;;
     esac
 
-    printf '\n'
+    return 0
 }
 
 tuios_agent_state() {
@@ -740,16 +975,15 @@ tuios_agent_state() {
 # A new pane with the executor at its prompt. A start that stops on the agent's own
 # question (folder trust, login) leaves the pane for the person and counts as blocked.
 tuios_start_agent() {
-    local -a agent_args
-    # shellcheck disable=SC2207 # the flags carry no spaces inside a value
-    agent_args=($(tuios_agent_args))
+    build_tuios_agent_args
 
     session_id="${TUIOS_NAME_PREFIX}${session_id%%-*}"
 
     # ${arr[@]+"${arr[@]}"} keeps an empty array from tripping set -u on Bash 3.2.
     tuios start-agent --name "${session_id}" --cwd "${PWD}" -s "${DELEGATE_TUIOS_SESSION}" \
         --grants none --ready-timeout "${TUIOS_READY_TIMEOUT_MS}" \
-        "${executor}" -- ${agent_args[@]+"${agent_args[@]}"} >/dev/null 2>>"${run_dir}/stderr" && return
+        ${tuios_env_args[@]+"${tuios_env_args[@]}"} \
+        "${executor}" -- ${tuios_args[@]+"${tuios_args[@]}"} >/dev/null 2>>"${run_dir}/stderr" && return
 
     agent_state="$(tuios_agent_state)"
     [[ "${agent_state}" == "${TUIOS_BLOCKED_STATE}" ]] ||
@@ -795,6 +1029,7 @@ run_executor() {
         opencode) run_opencode ;;
         codex) run_codex ;;
         claude) run_claude ;;
+        agy) run_agy ;;
     esac
 }
 
@@ -827,8 +1062,13 @@ print_session() {
         return
     }
 
-    printf -- '- Session: %s (feedback round: delegate.sh --via %s --executor %s --session %s "<findings>")\n' \
-        "${session_id}" "${via}" "${executor}" "${session_id}"
+    local extra=""
+    [[ -z "${model}" ]] || extra="${extra} --model ${model}"
+    [[ "${read_only}" == false ]] || extra="${extra} --read-only"
+    [[ "${effort_explicit}" == false ]] || extra="${extra} --effort ${effort}"
+
+    printf -- '- Session: %s (feedback round: delegate.sh --via %s --executor %s --session %s%s "<findings>")\n' \
+        "${session_id}" "${via}" "${executor}" "${session_id}" "${extra}"
     [[ "${via}" == tuios ]] && printf -- '- Pane: %s in tuios session %s (tuios attach %s; tuios close-window %s -s %s when done)\n' \
         "${session_id}" "${DELEGATE_TUIOS_SESSION}" "${DELEGATE_TUIOS_SESSION}" "${session_id}" "${DELEGATE_TUIOS_SESSION}"
 
@@ -887,12 +1127,268 @@ print_report() {
     print_changes
 }
 
+# --- multi-target orchestration -----------------------------------------------
+
+# Splits `<executor[:model]>` on the first colon so model ids containing colons survive.
+target_executor_of() {
+    case "${1}" in
+        *:*) printf '%s\n' "${1%%:*}" ;;
+        *) printf '%s\n' "${1}" ;;
+    esac
+}
+
+target_model_of() {
+    case "${1}" in
+        *:*) printf '%s\n' "${1#*:}" ;;
+        *) printf '\n' ;;
+    esac
+}
+
+validate_targets() {
+    case "${mode}" in
+        auto|parallel|fallback) ;;
+        *) usage_error "unknown mode ${mode}: use auto, parallel or fallback" ;;
+    esac
+
+    local count="${#targets[@]}"
+    if [[ "${count}" -eq 0 ]]; then
+        [[ "${mode}" == auto ]] || usage_error "--mode ${mode} requires at least two --target values"
+
+        return 0
+    fi
+
+    [[ "${executor_explicit}" == false && "${model_explicit}" == false ]] ||
+        usage_error "--target cannot be combined with --executor or --model"
+
+    local spec target_exec
+    for spec in "${targets[@]}"; do
+        target_exec="$(target_executor_of "${spec}")"
+        is_executor "${target_exec}" || usage_error "unknown executor ${target_exec} in target ${spec}"
+    done
+
+    if [[ "${count}" -eq 1 ]]; then
+        [[ "${mode}" == auto ]] || usage_error "--mode ${mode} requires at least two --target values"
+        executor="$(target_executor_of "${targets[0]}")"
+        model="$(target_model_of "${targets[0]}")"
+        targets=()
+
+        return 0
+    fi
+
+    [[ "${resume}" == false ]] || usage_error "--session cannot be used with multiple targets"
+
+    if [[ "${mode}" == auto ]]; then
+        if [[ "${read_only}" == true ]]; then
+            mode=parallel
+        else
+            mode=fallback
+        fi
+    fi
+
+    if [[ "${mode}" == parallel && "${read_only}" == false ]]; then
+        usage_error "--mode parallel requires --read-only (parallel edits would race on the working tree; use --mode fallback, separate worktrees, or tuios fan)"
+    fi
+}
+
+# Extracts a single metadata value from a child report (`- Label: value`).
+report_field() {
+    local file="${1}" label="${2}"
+
+    [[ -f "${file}" ]] || return 0
+    sed -n "s/^- ${label}: //p" "${file}" | head -n 1
+}
+
+# Spawns one single-target delegate.sh invocation for `<executor[:model]>`.
+run_target_child() {
+    local spec="${1}" report_path="${2}" stderr_path="${3}"
+    local target_exec target_model
+    local -a cmd=(bash "${BASH_SOURCE[0]}" --via "${via}" --timeout "${DELEGATE_TIMEOUT}")
+
+    target_exec="$(target_executor_of "${spec}")"
+    target_model="$(target_model_of "${spec}")"
+
+    cmd+=(--executor "${target_exec}")
+    [[ -z "${target_model}" ]] || cmd+=(--model "${target_model}")
+    [[ "${read_only}" == true ]] && cmd+=(--read-only)
+    [[ "${effort_explicit}" == true ]] && cmd+=(--effort "${effort}")
+    cmd+=(-)
+
+    "${cmd[@]}" <"${multi_dir}/task" >"${report_path}" 2>"${stderr_path}"
+}
+
+target_status_summary() {
+    local report_path="${1}" stderr_path="${2}" code="${3}" status_val=""
+
+    status_val="$(report_field "${report_path}" "Status")"
+    if [[ -n "${status_val}" ]]; then
+        printf '%s\n' "${status_val}"
+
+        return 0
+    fi
+
+    local err_line=""
+    [[ -s "${stderr_path}" ]] && err_line="$(tail -n 1 "${stderr_path}")"
+    if [[ -n "${err_line}" ]]; then
+        printf 'failed (exit %s: %s)\n' "${code}" "${err_line}"
+    else
+        printf 'failed (exit %s)\n' "${code}"
+    fi
+}
+
+print_target_body() {
+    local report_path="${1}" stderr_path="${2}"
+
+    if [[ -s "${report_path}" ]]; then
+        cat "${report_path}"
+    elif [[ -s "${stderr_path}" ]]; then
+        cat "${stderr_path}"
+    else
+        printf '(no output)\n'
+    fi
+}
+
+run_multi_fallback() {
+    local index count="${#targets[@]}" spec report_path stderr_path code=0
+    local -a attempt_specs=() attempt_summaries=()
+    local all_timed_out=true
+
+    multi_dir="$(mktemp -d "${DELEGATE_STATE_DIR}/multi.XXXXXX")"
+    printf '%s' "${task}" > "${multi_dir}/task"
+
+    for (( index = 0; index < count; index++ )); do
+        spec="${targets[${index}]}"
+        report_path="${multi_dir}/report.${index}"
+        stderr_path="${multi_dir}/stderr.${index}"
+
+        log "delegating fallback target $(( index + 1 ))/${count}: ${spec} via ${via}"
+
+        code=0
+        run_target_child "${spec}" "${report_path}" "${stderr_path}" || code=$?
+        attempt_specs+=("${spec}")
+        attempt_summaries+=("$(target_status_summary "${report_path}" "${stderr_path}" "${code}")")
+
+        if [[ "${code}" -eq "${EXIT_OK}" || "${code}" -eq "${EXIT_BLOCKED}" ]]; then
+            cat "${report_path}"
+            if [[ "${index}" -gt 0 ]]; then
+                printf '\n## Fallback attempts\n\n'
+                local prev
+                for (( prev = 0; prev < index; prev++ )); do
+                    printf -- '- %s: %s\n' "${attempt_specs[${prev}]}" "${attempt_summaries[${prev}]}"
+                done
+            fi
+
+            exit "${code}"
+        fi
+
+        [[ "${code}" -eq "${EXIT_TIMEOUT}" ]] || all_timed_out=false
+        log "fallback target ${spec} failed (exit ${code}); trying next"
+    done
+
+    printf '# Delegate multi-target report\n\n'
+    printf -- '- Mode: fallback (all %s targets failed)\n\n' "${count}"
+    printf '| Target | Status |\n|---|---|\n'
+    for (( index = 0; index < count; index++ )); do
+        printf '| %s | %s |\n' "${attempt_specs[${index}]}" "${attempt_summaries[${index}]}"
+    done
+
+    for (( index = 0; index < count; index++ )); do
+        printf '\n---\n\n## Target %s: %s\n\n' "$(( index + 1 ))" "${attempt_specs[${index}]}"
+        print_target_body "${multi_dir}/report.${index}" "${multi_dir}/stderr.${index}"
+    done
+
+    [[ "${all_timed_out}" == true ]] && exit "${EXIT_TIMEOUT}"
+    exit "${EXIT_FAILURE}"
+}
+
+run_multi_parallel() {
+    local index count="${#targets[@]}" spec report_path stderr_path code=0
+    local -a statuses=()
+    local ok_count=0 blocked_count=0 timeout_count=0 fail_count=0
+
+    multi_dir="$(mktemp -d "${DELEGATE_STATE_DIR}/multi.XXXXXX")"
+    printf '%s' "${task}" > "${multi_dir}/task"
+
+    snapshot_tree
+    log "delegating to ${count} targets in parallel (read-only) via ${via}"
+
+    for (( index = 0; index < count; index++ )); do
+        spec="${targets[${index}]}"
+        report_path="${multi_dir}/report.${index}"
+        stderr_path="${multi_dir}/stderr.${index}"
+
+        run_target_child "${spec}" "${report_path}" "${stderr_path}" &
+        multi_pids+=("$!")
+    done
+
+    for (( index = 0; index < count; index++ )); do
+        code=0
+        wait "${multi_pids[${index}]}" || code=$?
+        statuses+=("${code}")
+        case "${code}" in
+            "${EXIT_OK}") ok_count=$(( ok_count + 1 )) ;;
+            "${EXIT_BLOCKED}") blocked_count=$(( blocked_count + 1 )) ;;
+            "${EXIT_TIMEOUT}") timeout_count=$(( timeout_count + 1 )) ;;
+            *) fail_count=$(( fail_count + 1 )) ;;
+        esac
+    done
+    multi_pids=()
+
+    check_read_only
+
+    printf '# Delegate multi-target report\n\n'
+    printf -- '- Mode: parallel (read-only)\n'
+    printf -- '- Targets: %s (%s ok, %s failed)\n' "${count}" "${ok_count}" "$(( count - ok_count ))"
+    [[ -z "${read_only_check}" ]] || printf -- '- Read-only check: %s\n' "${read_only_check}"
+    printf '\n| Target | Status | Actual model | Usage | Session |\n|---|---|---|---|---|\n'
+
+    local status_str actual_str usage_str session_raw session_short
+    for (( index = 0; index < count; index++ )); do
+        spec="${targets[${index}]}"
+        report_path="${multi_dir}/report.${index}"
+        stderr_path="${multi_dir}/stderr.${index}"
+
+        status_str="$(target_status_summary "${report_path}" "${stderr_path}" "${statuses[${index}]}")"
+        actual_str="$(report_field "${report_path}" "Actual model")"
+        [[ -n "${actual_str}" ]] || actual_str="$(report_field "${report_path}" "Model")"
+        usage_str="$(report_field "${report_path}" "Usage")"
+        session_raw="$(report_field "${report_path}" "Session")"
+        session_short="${session_raw%% *}"
+
+        printf '| %s | %s | %s | %s | %s |\n' \
+            "${spec}" "${status_str}" "${actual_str:--}" "${usage_str:--}" "${session_short:--}"
+    done
+
+    for (( index = 0; index < count; index++ )); do
+        printf '\n---\n\n## Target %s: %s\n\n' "$(( index + 1 ))" "${targets[${index}]}"
+        print_target_body "${multi_dir}/report.${index}" "${multi_dir}/stderr.${index}"
+    done
+
+    [[ "${ok_count}" -eq "${count}" ]] && exit "${EXIT_OK}"
+    [[ "${fail_count}" -eq 0 && "${timeout_count}" -eq 0 && "${blocked_count}" -gt 0 ]] && exit "${EXIT_BLOCKED}"
+    [[ "${ok_count}" -eq 0 && "${blocked_count}" -eq 0 && "${fail_count}" -eq 0 && "${timeout_count}" -gt 0 ]] && exit "${EXIT_TIMEOUT}"
+    exit "${EXIT_FAILURE}"
+}
+
 main() {
     parse_args "$@"
     read_task
     parse_timeout
     parse_kill_grace
+    validate_targets
     check_prerequisites
+
+    if [[ "${#targets[@]}" -gt 1 ]]; then
+        case "${via}" in
+            direct|tuios) ;;
+            *) usage_error "unknown transport ${via}" ;;
+        esac
+
+        case "${mode}" in
+            parallel) run_multi_parallel ;;
+            fallback) run_multi_fallback ;;
+        esac
+    fi
+
     resolve_executor
 
     [[ -n "${session_id}" ]] || session_id="$(new_session_id)"

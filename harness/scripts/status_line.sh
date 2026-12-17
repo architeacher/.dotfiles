@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 
-# Claude Code status line in the Starship style, Catppuccin Mocha colors.
+# Claude Code & Antigravity CLI status line in the Starship style, Catppuccin Mocha colors.
 # Reads the session JSON on stdin: https://code.claude.com/docs/en/statusline
 # Standalone on purpose: logger.sh writes to stdout, which is the status line.
 
@@ -143,7 +143,9 @@ session_seven_day=""
 session_seven_day_reset=""
 session_effort=""
 session_output=""
+session_total_output=""
 session_transcript=""
+session_columns=""
 
 # Prints text in an "r;g;b" color, plain when NO_COLOR is set (no-color.org).
 # Optional SGR attributes, such as "${bold}", go ahead of the color in the same sequence.
@@ -170,33 +172,62 @@ block() {
 # Fills the session_* globals from the JSON in one jq call.
 parse_session() {
     local input="${1}" \
+          now \
           fields
 
-    fields="$(printf '%s' "${input}" | jq -r --arg sep "${field_separator}" '
+    now="$(now_epoch)"
+
+    fields="$(printf '%s' "${input}" | jq -r --arg sep "${field_separator}" --argjson now "${now}" '
         def text: if . == null then "" else tostring end;
         def tokens: if . == null then "" else
             (.input_tokens // 0) + (.cache_creation_input_tokens // 0) + (.cache_read_input_tokens // 0) | tostring
         end;
-        [
+        def quota_bucket($suffixes):
+            (.quota // null) as $quota
+            | if ($quota | type) != "object" then null
+              else
+                ((.model.id // .model.display_name // "") | ascii_downcase | test("gemini")) as $is_gemini
+                | (if $is_gemini then ["gemini", "3p"] else ["3p", "gemini"] end) as $prefixes
+                | ([ $prefixes[] as $prefix | $suffixes[] as $suffix | "\($prefix)-\($suffix)" | select($quota[.] != null) | $quota[.] ][0])
+                  // ([ $quota | to_entries[] | select(.key as $key | any($suffixes[]; . as $suffix | $key | endswith("-\($suffix)"))) | .value ][0])
+                  // null
+              end;
+        def quota_used:
+            if . == null or .remaining_fraction == null then ""
+            else
+                (((1 - .remaining_fraction) * 1000 | round) / 10
+                | if . < 0 then 0 elif . > 100 then 100 else . end
+                | tostring)
+            end;
+        def quota_reset:
+            if . == null or .reset_in_seconds == null then ""
+            else (($now + (.reset_in_seconds | floor)) | tostring)
+            end;
+        quota_bucket(["5h"]) as $q5h
+        | quota_bucket(["weekly", "7d"]) as $q7d
+        | [
             .workspace.current_dir // .cwd // "",
             .model.display_name // "",
             (.context_window.used_percentage | text),
-            (.cost.total_cost_usd | text),
+            (.cost.total_cost_usd // .cost.total_usd | text),
             (.cost.total_duration_ms | text),
             (.context_window.current_usage | tokens),
             (.context_window.context_window_size | text),
-            (.rate_limits.five_hour.used_percentage | text),
-            (.rate_limits.five_hour.resets_at | text),
-            (.rate_limits.seven_day.used_percentage | text),
-            (.rate_limits.seven_day.resets_at | text),
-            .effort.level // "",
+            (if .rate_limits.five_hour.used_percentage != null then (.rate_limits.five_hour.used_percentage | text) else ($q5h | quota_used) end),
+            (if .rate_limits.five_hour.resets_at != null then (.rate_limits.five_hour.resets_at | text) else ($q5h | quota_reset) end),
+            (if .rate_limits.seven_day.used_percentage != null then (.rate_limits.seven_day.used_percentage | text) else ($q7d | quota_used) end),
+            (if .rate_limits.seven_day.resets_at != null then (.rate_limits.seven_day.resets_at | text) else ($q7d | quota_reset) end),
+            .effort.level // .model.effort // "",
             (.context_window.current_usage.output_tokens | text),
-            .transcript_path // ""
+            (.context_window.total_output_tokens | text),
+            .transcript_path // "",
+            (.terminal_width | text)
         ] | join($sep)' 2>/dev/null)" || fields=""
 
     IFS="${field_separator}" read -r session_cwd session_model session_context session_cost \
         session_duration session_tokens session_window session_five_hour session_five_hour_reset \
-        session_seven_day session_seven_day_reset session_effort session_output session_transcript <<< "${fields}"
+        session_seven_day session_seven_day_reset session_effort session_output session_total_output \
+        session_transcript session_columns <<< "${fields}"
 
     : "${session_cwd:=${PWD}}"
 }
@@ -933,16 +964,23 @@ build_rate_limits() {
         "$(format_seven_day "${session_seven_day}" "$(format_reset_day "${session_seven_day_reset}")")"
 }
 
+# Prefers total_output_tokens from the JSON when present (Antigravity CLI), else sums the transcript.
+resolve_output_total() {
+    [[ "${1}" =~ ^[0-9]+$ ]] || return 0
+    [[ "${2}" =~ ^[1-9][0-9]*$ ]] && { printf '%s' "${2}"; return 0; }
+
+    sum_output_tokens "${3}"
+}
+
 # Line 2, right: the context, the output tokens and the session cost; nothing while the context is unknown.
 build_context() {
     local context \
-          total=""
+          total
 
     context="$(format_context "${session_context}" "${session_tokens}" "${session_window}")"
     [[ -n "${context}" ]] || return 0
 
-    # Reads the transcript only when the output segment shows.
-    [[ "${session_output}" =~ ^[0-9]+$ ]] && total="$(sum_output_tokens "${session_transcript}")"
+    total="$(resolve_output_total "${session_output}" "${session_total_output}" "${session_transcript}")"
 
     join_with "$(paint "${overlay}" "${cost_separator}")" \
         "${context}" \
@@ -951,13 +989,15 @@ build_context() {
 }
 
 main() {
-    local second_line
+    local columns \
+          second_line
 
     parse_session "$(cat)"
+    columns="${COLUMNS:-${session_columns}}"
 
-    align_line "$(build_left)" "$(build_right)" "${COLUMNS:-}"
+    align_line "$(build_left)" "$(build_right)" "${columns}"
 
-    second_line="$(align_line "$(build_rate_limits)" "$(build_context)" "${COLUMNS:-}")"
+    second_line="$(align_line "$(build_rate_limits)" "$(build_context)" "${columns}")"
     [[ -n "${second_line}" ]] && printf '\n%s' "${second_line}"
 
     return 0

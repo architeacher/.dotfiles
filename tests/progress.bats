@@ -8,7 +8,7 @@ setup() {
     source "${BATS_TEST_DIRNAME}/../scripts/progress.sh"
 
     CAPTURE="${BATS_TEST_TMPDIR}/stderr"
-    LOGO="${BATS_TEST_DIRNAME}/../assets/logo.txt"
+    LOGO="${BATS_TEST_DIRNAME}/../assets/logo/logo.txt"
     # A logo of two rows and its animation: three pieces without moves. They fall in the order of
     # their names: A is the B, B is the column of the As, C is the column of the Cs. The line under
     # the logo is there under A and B from the start, C brings the rest of it.
@@ -655,7 +655,7 @@ count_cells() {
     # top row, at the fourth column of the terminal.
     [[ "${animated}" == "${blank}${blank}${blank}${blank}  ▀▀${LOG_NEWLINE}${redraw}"* ]]
     [[ "${animated#*"${redraw}"}" == "${LOG_ESCAPE}[4GB${LOG_NEWLINE}${blank}${blank}${blank}  ▀▀${LOG_NEWLINE}"* ]]
-    # After the last one: the logo in the row the line left, so below the headroom and a blank row.
+    # At scale 1 the 3 blank rows above the logo already match ANIMATION_TOP_PADDING=3.
     tail="${animated##*"${redraw}"}"
     [ "${tail/"${shown}"/}" == "${blank}${blank}${blank}${plain}" ]
 }
@@ -712,7 +712,7 @@ count_cells() {
     second_row="${lines[1]}"
     headline_style="${lines[2]}"
 
-    # The styles of the first two rows.
+    # The styles of the first two rows (3 blank lines above match ANIMATION_TOP_PADDING=3).
     [[ "${output##*"${redraw}"}" == "${blank}${blank}${blank}  ${first_row}A  C${LOG_ESCAPE}[0m${blank}  ${second_row}AB C${LOG_ESCAPE}[0m${blank}"* ]]
     # The terminal's own bright yellow, as Rich's bright_yellow is.
     [ "${headline_style}" == "${LOG_ESCAPE}[${LOG_ATTRIBUTE_BOLD};93m" ]
@@ -755,7 +755,7 @@ count_cells() {
     # The canvas is twice the two rows of headroom, the row of the logo and the row of the line. Of
     # the 80 columns the logo, 5 at twice its size with its shadow, starts after 37 blanks; the
     # headline of 19 characters and the subtitle of 20, each centered on its own, after 30.
-    local redraw="${LOG_ESCAPE}[?2026h${LOG_ESCAPE}[8A${LOG_ESCAPE}[J" \
+    local redraw="${LOG_ESCAPE}[?2026h${LOG_ESCAPE}[6A${LOG_ESCAPE}[J" \
           animated \
           logo \
           text
@@ -767,7 +767,7 @@ count_cells() {
 
     animated="$(progress_banner "${BATS_TEST_TMPDIR}/bar.txt" ".dotfiles Installer" "Install Mac software" 2>&1)"
 
-    [[ "${animated##*"${redraw}"}" == "${LOG_NEWLINE}"*"${logo}████╗${LOG_NEWLINE}${logo}╚═══╝${LOG_NEWLINE}"* ]]
+    [[ "${animated##*"${redraw}"}" == "${LOG_NEWLINE}${LOG_NEWLINE}${LOG_NEWLINE}${logo}████╗${LOG_NEWLINE}${logo}╚═══╝${LOG_NEWLINE}"* ]]
     [[ "${animated}" == *"${LOG_NEWLINE}${text}.dotfiles Installer${LOG_NEWLINE}${LOG_NEWLINE}${text}Install Mac software" ]]
 }
 
@@ -823,6 +823,55 @@ count_cells() {
         else
             [[ "${output}" != *"${LOG_ESCAPE}"* ]] || { echo "${size}: animated"; return 1; }
         fi
+    done
+}
+
+@test "progress_banner: PROGRESS_ANIMATE=0 prints the settled logo immediately without playing animation_play" {
+    local played=0
+
+    fake_terminal
+    progress_terminal_size() { printf '30 100\n'; }
+    animation_play() { played=1; }
+    PROGRESS_ANIMATE=0
+
+    run progress_banner "${SMALL_LOGO}" ".dotfiles Installer" "Install Mac software" "${SMALL_ANIMATION}"
+    [ "${status}" -eq 0 ]
+    [ "${played}" -eq 0 ]
+    [[ "${output}" == *".dotfiles Installer"* ]]
+    [[ "${output}" == *"Install Mac software"* ]]
+    # Settled logo printed with no cursor-up / synchronized-frame animation sequences.
+    [[ "${output}" != *"${LOG_ESCAPE}[?2026h"* ]]
+}
+
+@test "progress_banner: plays PROGRESS_SOUND_BANNER only when the logo animation runs" {
+    # <case>|<expected sound>
+    local cases=(
+        "animated|banner.mp3"
+        "disabled|"
+        "notty|"
+        "small|"
+    ) \
+    entry case_name expected played
+
+    for entry in "${cases[@]}"; do
+        IFS='|' read -r case_name expected <<< "${entry}"
+        played=""
+        fake_terminal
+        PROGRESS_ANIMATE=1
+        PROGRESS_SOUND_BANNER="banner.mp3"
+        progress_terminal_size() { printf '30 100\n'; }
+        progress_play_sound() { [[ -z "${1:-}" ]] || played+="${1}"; }
+        animation_play() { :; }
+
+        case "${case_name}" in
+            disabled) PROGRESS_ANIMATE=0 ;;
+            notty) log_stderr_is_terminal() { return 1; } ;;
+            small) progress_terminal_size() { printf '4 4\n'; } ;;
+        esac
+
+        progress_banner "${SMALL_LOGO}" ".dotfiles Installer" "Install Mac software" "${SMALL_ANIMATION}" 2> /dev/null
+        [ "${played}" == "${expected}" ] ||
+            { echo "${case_name}: sound '${played}', want '${expected}'"; return 1; }
     done
 }
 
@@ -899,20 +948,51 @@ typed() {
 }
 
 @test "progress_confirm: an arrow and the key of a choice move the pointer, both choices are drawn over the ones before" {
-    local redraw="${LOG_ESCAPE}[2A${LOG_ESCAPE}[J"
+    local redraw="${LOG_ESCAPE}[?2026h${LOG_ESCAPE}[2A${LOG_ESCAPE}[J" \
+          end="${LOG_ESCAPE}[?2026l"
 
     progress_interactive() { return 0; }
     fake_terminal
+    PROGRESS_POINTER_MS=0
     typed "DUn"
 
     run progress_confirm "Choose an action:" "Install .dotfiles" "Do nothing" < <(printf '%s' "${REPLY}")
     [ "${lines[3]}" == "${redraw}  y    Install .dotfiles (default)" ]
     [ "${lines[4]}" == "❯ n    Do nothing" ]
-    [ "${lines[5]}" == "${redraw}❯ y    Install .dotfiles (default)" ]
+    [ "${lines[5]}" == "${end}${redraw}❯ y    Install .dotfiles (default)" ]
     [ "${lines[6]}" == "  n    Do nothing" ]
-    [ "${lines[7]}" == "${redraw}  y    Install .dotfiles (default)" ]
+    [ "${lines[7]}" == "${end}${redraw}  y    Install .dotfiles (default)" ]
     [ "${lines[8]}" == "❯ n    Do nothing" ]
-    [ "${#lines[@]}" -eq 9 ]
+    [ "${lines[9]}" == "${end}" ]
+    [ "${#lines[@]}" -eq 10 ]
+}
+
+@test "progress_select: keeps the pointer at col 1, pushes the selected text right, and bounces it back" {
+    local redraw="${LOG_ESCAPE}[?2026h${LOG_ESCAPE}[2A${LOG_ESCAPE}[J" \
+          end="${LOG_ESCAPE}[?2026l"
+
+    progress_interactive() { return 0; }
+    fake_terminal
+    animation_wait() { :; }
+    PROGRESS_POINTER_MS=30
+    typed "DUE"
+
+    run progress_confirm "Choose an action:" "Install .dotfiles" "Do nothing" < <(printf '%s' "${REPLY}")
+    [ "${status}" -eq 0 ]
+    # Resting initial state at original columns.
+    [ "${lines[1]}" == "❯ y    Install .dotfiles (default)" ]
+    [ "${lines[2]}" == "  n    Do nothing" ]
+    # Down: pointer stays at col 1 on no; text pushes +1, +2, bounces +1, rests 0.
+    [ "${lines[3]}" == "${redraw}  y    Install .dotfiles (default)" ]
+    [ "${lines[4]}" == "❯  n    Do nothing" ]
+    [ "${lines[6]}" == "❯   n    Do nothing" ]
+    [ "${lines[8]}" == "❯  n    Do nothing" ]
+    [ "${lines[10]}" == "❯ n    Do nothing" ]
+    # Up: pointer stays at col 1 on yes; text pushes +1, +2, bounces +1, rests 0.
+    [ "${lines[11]}" == "${end}${redraw}❯  y    Install .dotfiles (default)" ]
+    [ "${lines[13]}" == "${end}${redraw}❯   y    Install .dotfiles (default)" ]
+    [ "${lines[15]}" == "${end}${redraw}❯  y    Install .dotfiles (default)" ]
+    [ "${lines[17]}" == "${end}${redraw}❯ y    Install .dotfiles (default)" ]
 }
 
 @test "progress_confirm: a terminal that cannot move the cursor skips the arrows and draws nothing over" {
@@ -1157,15 +1237,15 @@ stand_in_ask_styles() {
 
 @test "progress_ask_animated: only with colors, on a terminal with a row for each line and wider than the lines" {
     # <colors>|<TERM>|<rows and columns of the terminal>|<status>
-    # The widest line is the default choice: 34 columns, and one to spare.
+    # The widest line is the default choice: 36 columns, and one to spare.
     local cases=(
         "on|xterm|24 80|0"
         "off|xterm|24 80|1"
         "on|dumb|24 80|1"
         "on|xterm|4 80|1"
         "on|xterm|5 80|0"
-        "on|xterm|24 34|1"
-        "on|xterm|24 35|0"
+        "on|xterm|24 36|1"
+        "on|xterm|24 37|0"
     ) \
     entry colors size expected status
 
@@ -1249,4 +1329,281 @@ stand_in_ask_styles() {
     [[ "${drawn}" == *"${asked}" ]]
     [ -z "${_progress_ask_pid}" ]
     [ -z "$(jobs -p)" ]
+}
+
+@test "progress_ask_draw: updates the settled banner eye cells above the prompt when enabled" {
+    local esc="${LOG_ESCAPE}" \
+          out
+
+    _progress_banner_eye_up=7
+    _progress_banner_eye_col=5
+    ANIMATION_RESET="${esc}[0m"
+    ANIMATION_SETTLED_EYE_STYLE="${esc}[38;2;177;185;249m"
+
+    out="$(progress_ask_draw "Q" "○○" 2>&1)"
+    [[ "${out}" == "${esc}[?2026h${esc}7${esc}[4A"$'\r'"Q${esc}[K${esc}[7A${esc}[5G${esc}[48;2;177;185;249m${esc}[38;2;11;12;17m○○${esc}[0m${esc}8${esc}[?2026l" ]]
+}
+
+@test "progress_confirm: switches dot eyes to sad on No and back to normal on Yes" {
+    local moods="" \
+          stopped=0 \
+          status=0
+
+    fake_terminal
+    progress_interactive() { return 0; }
+    progress_ask_start() { moods+="${4:-normal}|"; _progress_ask_pid="fake"; }
+    progress_ask_halt() { _progress_ask_pid=""; }
+    progress_ask_stop() { stopped=$(( stopped + 1 )); _progress_ask_pid=""; }
+    typed "DUn"
+
+    progress_confirm "Choose an action:" "Install .dotfiles" "Do nothing" \
+        <<< "${REPLY}" 2> /dev/null || status="$?"
+
+    [ "${status}" -eq 1 ]
+    # Initial Yes (normal), Down -> No (sad), Up -> Yes (yes), n -> No (sad), stopped cleanly.
+    [ "${moods}" == "normal|sad|yes|sad|" ]
+    [ "${stopped}" -eq 1 ]
+}
+
+@test "progress_confirm: plays select sound on choice change and yes/no sound on confirmation" {
+    # <keys>|<expected status>|<played sounds separated by comma>
+    local cases=(
+        "E|0|yes.mp3,"
+        "y|0|yes.mp3,"
+        "Y|0|yes.mp3,"
+        "n|1|no.mp3,"
+        "N|1|no.mp3,"
+        "DE|1|jump.mp3,no.mp3,"
+        "DUE|0|jump.mp3,jump.mp3,yes.mp3,"
+        "DDE|1|jump.mp3,no.mp3,"
+        "UE|0|yes.mp3,"
+        "Dy|0|jump.mp3,yes.mp3,"
+        "D|1|jump.mp3,"
+        "|1|"
+    ) \
+        entry \
+        keys \
+        expected_status \
+        expected_sounds \
+        played \
+        status
+
+    fake_terminal
+    progress_interactive() { return 0; }
+    PROGRESS_POINTER_MS=0
+    PROGRESS_SOUND_SELECT="jump.mp3"
+    PROGRESS_SOUND_YES="yes.mp3"
+    PROGRESS_SOUND_NO="no.mp3"
+    progress_play_sound() { [[ -z "${1:-}" ]] || played+="${1},"; }
+
+    for entry in "${cases[@]}"; do
+        IFS='|' read -r keys expected_status expected_sounds <<< "${entry}"
+        played=""
+        status=0
+        typed "${keys}"
+
+        progress_confirm "Choose an action:" "Install .dotfiles" "Do nothing" \
+            < <(printf '%s' "${REPLY}") 2> /dev/null || status="$?"
+
+        [ "${status}" -eq "${expected_status}" ] ||
+            { echo "keys '${keys}': status ${status}, want ${expected_status}"; return 1; }
+        [ "${played}" == "${expected_sounds}" ] ||
+            { echo "keys '${keys}': sounds '${played}', want '${expected_sounds}'"; return 1; }
+    done
+}
+
+@test "progress_play_sound: detaches background playback without leaving shell jobs" {
+    local played="${BATS_TEST_TMPDIR}/played" \
+          tries=0
+
+    play_sound() { printf '%s\n' "${1}" > "${played}"; }
+
+    progress_play_sound "jump.mp3"
+    [ -z "$(jobs -p)" ]
+
+    while (( tries < 40 )); do
+        [[ -s "${played}" ]] && break
+        sleep 0.05
+        tries=$(( tries + 1 ))
+    done
+
+    [ "$(< "${played}")" == "jump.mp3" ]
+    progress_sound_stop
+}
+
+@test "progress_sound_stop: terminates a still-running background afplay and cleans up its marker" {
+    local bin_dir="${BATS_TEST_TMPDIR}/bin" \
+          pid_file="${BATS_TEST_TMPDIR}/afplay.pid" \
+          sound="${BATS_TEST_TMPDIR}/music.mp3" \
+          marker \
+          afplay_pid \
+          tries=0
+
+    mkdir -p "${bin_dir}"
+    touch "${sound}"
+    cat > "${bin_dir}/afplay" <<EOF
+#!/bin/sh
+printf '%s\n' "\$\$" > "${pid_file}"
+exec sleep 30
+EOF
+    chmod +x "${bin_dir}/afplay"
+    PATH="${bin_dir}:${PATH}"
+
+    progress_play_sound "${sound}"
+    [ "${#_progress_sound_entries[@]}" -eq 1 ]
+    marker="${_progress_sound_entries[0]#*:}"
+    [ -e "${marker}" ]
+
+    while (( tries < 40 )); do
+        [[ -s "${pid_file}" ]] && break
+        sleep 0.05
+        tries=$(( tries + 1 ))
+    done
+    [ -s "${pid_file}" ]
+    afplay_pid="$(< "${pid_file}")"
+    kill -0 "${afplay_pid}"
+
+    progress_sound_stop
+    [ "${#_progress_sound_entries[@]}" -eq 0 ]
+    [ ! -e "${marker}" ]
+
+    tries=0
+    while (( tries < 40 )); do
+        kill -0 "${afplay_pid}" 2> /dev/null || break
+        sleep 0.05
+        tries=$(( tries + 1 ))
+    done
+    ! kill -0 "${afplay_pid}" 2> /dev/null
+}
+
+@test "progress_sound_stop: skips signaling already-finished sounds and is safe when called repeatedly" {
+    local played="${BATS_TEST_TMPDIR}/played" \
+          killed="${BATS_TEST_TMPDIR}/killed" \
+          marker \
+          tries=0
+
+    # Safe with no sounds started.
+    progress_sound_stop
+
+    play_sound() { printf '%s\n' "${1}" > "${played}"; }
+    progress_play_sound "short.mp3"
+    marker="${_progress_sound_entries[0]#*:}"
+
+    while (( tries < 40 )); do
+        [[ -s "${played}" && ! -e "${marker}" ]] && break
+        sleep 0.05
+        tries=$(( tries + 1 ))
+    done
+    [ ! -e "${marker}" ]
+
+    kill() { printf '%s\n' "$*" >> "${killed}"; }
+    progress_sound_stop
+    progress_sound_stop
+    [ ! -e "${killed}" ]
+    [ "${#_progress_sound_entries[@]}" -eq 0 ]
+}
+
+@test "progress_pin_start and progress_pin_stop: pins header with DECSTBM, captures logs, replays into scrollback, and removes temp file" {
+    local start_out="${BATS_TEST_TMPDIR}/start.out" \
+          step_out="${BATS_TEST_TMPDIR}/step.out" \
+          stop_out="${BATS_TEST_TMPDIR}/stop.out" \
+          log_file
+
+    fake_terminal
+    progress_terminal_size() { printf '30 100\n'; }
+    TERM_PROGRAM="ghostty"
+
+    progress_pin_start "${BATS_TEST_DIRNAME}/../assets/logo/logo-blocks.txt" \
+        ".dotfiles Installer" "Install Mac software" \
+        "${BATS_TEST_DIRNAME}/../assets/logo/logo-animation.txt" 2> "${start_out}"
+
+    [ "${_progress_top}" -gt 1 ]
+    [ "${_progress_pin_eye_row}" -gt 1 ]
+    [ "${_progress_pin_eye_col}" -gt 0 ]
+    log_file="${_progress_pin_log}"
+    [ -n "${log_file}" ]
+    [ -f "${log_file}" ]
+
+    # Emits synchronized header + DECSTBM scroll region + cursor placement below the header.
+    [ "${LOG_TEE_FILE}" == "${log_file}" ]
+    [[ "$(< "${start_out}")" == *"${LOG_ESCAPE}[?2026h${LOG_ESCAPE}[r${LOG_ESCAPE}[2J${LOG_ESCAPE}[H"* ]]
+    [[ "$(< "${start_out}")" == *".dotfiles Installer"* ]]
+    [[ "$(< "${start_out}")" == *"Install Mac software"* ]]
+    [[ "$(< "${start_out}")" == *"${LOG_ESCAPE}[${_progress_top};30r${LOG_ESCAPE}[${_progress_top};1H${LOG_ESCAPE}[?2026l" ]]
+
+    # Logger appends to LOG_TEE_FILE while pinned.
+    log_info "Brewing coffee for the installer" 2> /dev/null
+    [[ "$(< "${log_file}")" == *"Brewing coffee for the installer"* ]]
+
+    # progress_start and progress_stop preserve the pinned top margin instead of resetting to row 1.
+    progress_animate() { _progress_pid="fake"; }
+    progress_halt() { _progress_pid=""; }
+    progress_start "Homebrew" 2> "${step_out}"
+    [[ "$(< "${step_out}")" == *"${LOG_ESCAPE}[${_progress_top};29r"* ]]
+    progress_stop 2> "${step_out}"
+    [[ "$(< "${step_out}")" == *"${LOG_ESCAPE}[${_progress_top};30r"* ]]
+
+    # progress_pin_stop restores full scrollback, replays header + captured log, clears LOG_TEE_FILE, and deletes the temp file.
+    progress_pin_stop 2> "${stop_out}"
+    [ "${_progress_top}" -eq 1 ]
+    [ -z "${_progress_pin_log}" ]
+    [ -z "${LOG_TEE_FILE}" ]
+    [ "${_progress_pin_eye_row}" -eq 0 ]
+    [ ! -e "${log_file}" ]
+    [[ "$(< "${stop_out}")" == "${LOG_ESCAPE}[r${LOG_ESCAPE}[2J${LOG_ESCAPE}[H"* ]]
+    [[ "$(< "${stop_out}")" == *".dotfiles Installer"* ]]
+    [[ "$(< "${stop_out}")" == *"Brewing coffee for the installer"* ]]
+
+    # Idempotent when called a second time.
+    progress_pin_stop 2> "${stop_out}"
+    [ ! -s "${stop_out}" ]
+}
+
+@test "_progress_draw_bar: updates pinned eye cells atomically only when the expression changes" {
+    local out_plain \
+          out_eye \
+          out_same \
+          last_eyes=""
+
+    _progress_pin_eye_row=0
+    _progress_pin_eye_col=0
+    out_plain="$(_progress_draw_bar 30 "BAR" 0 2>&1)"
+    [ "${out_plain}" == "${LOG_ESCAPE}7${LOG_ESCAPE}[30;1HBAR${LOG_ESCAPE}[K${LOG_ESCAPE}8" ]
+
+    ANIMATION_SETTLED_EYE_STYLE="${LOG_ESCAPE}[38;2;255;155;106m"
+    _progress_pin_eye_row=7
+    _progress_pin_eye_col=42
+    out_eye="$(_progress_draw_bar 30 "BAR" 0 2>&1)"
+    [[ "${out_eye}" == "${LOG_ESCAPE}[?2026h${LOG_ESCAPE}7${LOG_ESCAPE}[30;1HBAR${LOG_ESCAPE}[K${LOG_ESCAPE}[7;42H"*"${LOG_ESCAPE}8${LOG_ESCAPE}[?2026l" ]]
+
+    # Same tick expression as last_eyes skips the eye cursor jump.
+    animation_eye_glyph 0
+    last_eyes="${REPLY}"
+    out_same="$(_progress_draw_bar 30 "BAR" 0 2>&1)"
+    [ "${out_same}" == "${LOG_ESCAPE}7${LOG_ESCAPE}[30;1HBAR${LOG_ESCAPE}[K${LOG_ESCAPE}8" ]
+}
+
+@test "progress_pin_start: falls back cleanly when disabled, on Warp, on short terminals, or without a tty" {
+    local cases=("disabled" "warp" "short" "notty") \
+          out \
+          case_name
+
+    for case_name in "${cases[@]}"; do
+        fake_terminal
+        PROGRESS_PIN=1
+        TERM_PROGRAM="ghostty"
+        progress_terminal_size() { printf '30 80\n'; }
+
+        case "${case_name}" in
+            disabled) PROGRESS_PIN=0 ;;
+            warp) TERM_PROGRAM="WarpTerminal" ;;
+            short) progress_terminal_size() { printf '10 80\n'; } ;;
+            notty) log_stderr_is_terminal() { return 1; } ;;
+        esac
+
+        out="$(progress_pin_start "${SMALL_LOGO}" "H" "S" "${SMALL_ANIMATION}" 2>&1)"
+        [ -z "${out}" ]
+        [ "${_progress_top}" -eq 1 ]
+        [ -z "${_progress_pin_log}" ]
+    done
 }

@@ -16,10 +16,11 @@ setup() {
     # shellcheck disable=SC1091
     source "${TEST_DIR}/install.sh"
 
-    # The exit handler rings, notifies and speaks: not for real during a test run.
+    # The exit handler rings, notifies, speaks and plays sounds: not for real during a test run.
     ring_bell() { :; }
     notify() { :; }
     speak() { :; }
+    play_sound() { :; }
 
     FIXTURES="${BATS_TEST_DIRNAME}/fixtures/stow"
 
@@ -231,6 +232,8 @@ teardown() {
         "DRY_RUN|true|true"
         "ASSUME_YES||false"
         "ASSUME_YES|true|true"
+        "PROGRESS_ANIMATE||1"
+        "PROGRESS_ANIMATE|0|0"
         "LOG_LEVEL||${_log_level}"
         "LOG_LEVEL|7|7"
     ) \
@@ -273,6 +276,14 @@ teardown() {
     OPTIND=1
     parse_args -y
     [ "${ASSUME_YES}" == "true" ]
+}
+
+@test "parse_args: -A sets PROGRESS_ANIMATE=0 without affecting ASSUME_YES" {
+    unset PROGRESS_ANIMATE ASSUME_YES
+
+    parse_args -A
+    [ "${PROGRESS_ANIMATE}" == "0" ]
+    [ "${ASSUME_YES}" == "false" ]
 }
 
 @test "parse_args: -d sets DISABLED_PACKAGES" {
@@ -752,13 +763,34 @@ run_ssh_installer() {
     [[ "${output}" == *"Congratulations"* ]]
 }
 
-@test "at_exit: EXIT with nonzero ret skips the success message" {
-    DRY_RUN="true"
+@test "at_exit: EXIT with nonzero ret skips the success message and plays the error sound" {
+    local played="${TEST_DIR}/played"
+
+    play_sound() { printf '%s\n' "${1}" > "${played}"; }
+    script_cleanup() { :; }
+    DRY_RUN="false"
     cleanup_list=()
     exit_status=3
+
     run at_exit EXIT 3
     [ "${status}" -eq 3 ]
     [[ "${output}" != *"Congratulations"* ]]
+    [ "$(< "${played}")" == "./assets/sound/super-mario-fart.mp3" ]
+}
+
+@test "at_exit: EXIT with ret=0 plays the win sound" {
+    local played="${TEST_DIR}/played"
+
+    open() { :; }
+    sleep() { :; }
+    play_sound() { printf '%s\n' "${1}" > "${played}"; }
+    script_cleanup() { :; }
+    DRY_RUN="false"
+    cleanup_list=()
+
+    run at_exit EXIT 0
+    [ "${status}" -eq 0 ]
+    [ "$(< "${played}")" == "./assets/sound/super-mario-world-clear-fanfare.mp3" ]
 }
 
 @test "at_exit: stops the progress line on exit and on a signal, not on ERR" {
@@ -781,6 +813,31 @@ run_ssh_installer() {
             [[ "${output}" == *"progress stopped"* ]] || { echo "${signal}: line not stopped"; return 1; }
         else
             [[ "${output}" != *"progress stopped"* ]] || { echo "${signal}: line stopped"; return 1; }
+        fi
+    done
+}
+
+@test "at_exit: stops background sound on exit and on a signal, not on ERR" {
+    progress_sound_stop() { echo "sound stopped"; }
+    DRY_RUN="true"
+
+    local cases=(
+        "EXIT|0|yes"
+        "INT|130|yes"
+        "TERM|143|yes"
+        "ERR|1|no"
+    ) \
+    entry signal code stopped
+
+    for entry in "${cases[@]}"; do
+        IFS='|' read -r signal code stopped <<< "${entry}"
+
+        run at_exit "${signal}" "${code}"
+
+        if [[ "${stopped}" == "yes" ]]; then
+            [[ "${output}" == *"sound stopped"* ]] || { echo "${signal}: sound not stopped"; return 1; }
+        else
+            [[ "${output}" != *"sound stopped"* ]] || { echo "${signal}: sound stopped"; return 1; }
         fi
     done
 }
@@ -818,21 +875,25 @@ run_ssh_installer() {
     run prepare -e "${TEST_DIR}/.envrc" -n
     [ "${status}" -eq 0 ]
     # A missing logo would make the pattern below match anything.
-    [ -s assets/logo-blocks.txt ]
-    [[ "${output}" == *"$(sed 's/^/  /' assets/logo-blocks.txt)"* ]]
+    [ -s assets/logo/logo-blocks.txt ]
+    [[ "${output}" == *"$(sed 's/^/  /' assets/logo/logo-blocks.txt)"* ]]
 }
 
-@test "prepare: hands the banner the logo and the map of its pieces" {
+@test "prepare: hands the banner the logo, the map of its pieces and the banner sound asset" {
     DRY_RUN="false"
     touch "${TEST_DIR}/.envrc"
     cd "${BATS_TEST_DIRNAME}/.."
-    # Stands in for the banner: notes the two files when both are there. Without the map the logo
-    # would still be shown, but nothing of it would fall.
-    progress_banner() { [[ ! -s "${1}" || ! -s "${4:-}" ]] || echo "banner: ${1} ${4}"; }
+    # Stands in for the banner: notes the two files and the banner sound when present. Without the
+    # map the logo would still be shown, but nothing of it would fall.
+    progress_banner() {
+        [[ ! -s "${1}" || ! -s "${4:-}" ]] ||
+            echo "banner: ${1} ${4} sound=${PROGRESS_SOUND_BANNER}"
+    }
 
     run prepare -e "${TEST_DIR}/.envrc" -n
     [ "${status}" -eq 0 ]
-    [[ "${output}" == *"banner: ./assets/logo-blocks.txt ./assets/logo-animation.txt"* ]]
+    [[ "${output}" == *"banner: ./assets/logo/logo-blocks.txt ./assets/logo/logo-animation.txt sound=./assets/sound/cartoon-china-tune.mp3"* ]]
+    [ -s assets/sound/cartoon-china-tune.mp3 ]
 }
 
 @test "prepare: with -f style typo still uses default ENV_FILE" {
@@ -897,6 +958,22 @@ run_ssh_installer() {
     [ "${output}" == "Choose an action:|Install .dotfiles|Do nothing|" ]
 }
 
+@test "confirm_install: hands progress_confirm the select, yes and no sound assets" {
+    cd "${BATS_TEST_DIRNAME}/.."
+    progress_confirm() {
+        printf 'select=%s|yes=%s|no=%s\n' \
+            "${PROGRESS_SOUND_SELECT}" "${PROGRESS_SOUND_YES}" "${PROGRESS_SOUND_NO}"
+    }
+
+    run confirm_install
+    [ "${status}" -eq 0 ]
+    [ "${output}" == "select=./assets/sound/super-mario-jump.mp3|yes=./assets/sound/super-mario-above-ground.mp3|no=./assets/sound/super-mario-death.mp3" ]
+    [ -s assets/sound/super-mario-jump.mp3 ]
+    [ -s assets/sound/super-mario-above-ground.mp3 ]
+    [ -s assets/sound/super-mario-death.mp3 ]
+    [ -s assets/sound/super-mario-stage-win.mp3 ]
+}
+
 @test "confirm_install: -y says yes and nothing is asked" {
     progress_confirm() { echo "asked"; return 1; }
     ASSUME_YES="true"
@@ -904,6 +981,33 @@ run_ssh_installer() {
     run confirm_install
     [ "${status}" -eq 0 ]
     [ -z "${output}" ]
+}
+
+@test "confirm_install: -y plays the start sound on a terminal and stays silent otherwise" {
+    # <case>|<progress_enabled status>|<expected sound>
+    local cases=(
+        "tty|0|./assets/sound/super-mario-above-ground.mp3"
+        "notty|1|"
+    ) \
+    entry case_name enabled expected played
+
+    ASSUME_YES="true"
+    progress_confirm() { echo "asked"; return 1; }
+    progress_play_sound() { played+="${1:-}"; }
+
+    for entry in "${cases[@]}"; do
+        IFS='|' read -r case_name enabled expected <<< "${entry}"
+        played=""
+        if (( enabled == 0 )); then
+            progress_enabled() { return 0; }
+        else
+            progress_enabled() { return 1; }
+        fi
+
+        confirm_install
+        [ "${played}" == "${expected}" ] ||
+            { echo "${case_name}: sound '${played}', want '${expected}'"; return 1; }
+    done
 }
 
 @test "main: with -y the installation starts without a question" {
