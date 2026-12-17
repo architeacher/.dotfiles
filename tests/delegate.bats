@@ -14,7 +14,7 @@ setup() {
 
     mkdir -p "${BIN}"
     local tool
-    for tool in pi opencode codex claude tuios; do
+    for tool in pi opencode codex claude agy tuios; do
         ln -s "${MOCKS}/${tool}" "${BIN}/${tool}"
     done
     ln -s "$(command -v jq)" "${BIN}/jq"
@@ -23,14 +23,17 @@ setup() {
     export DELEGATE_STATE_DIR="${TEST_DIR}/state"
     export GIT_CONFIG_GLOBAL=/dev/null
     export GIT_CONFIG_NOSYSTEM=1
-    unset DELEGATE_EXECUTOR DELEGATE_VIA DELEGATE_THINKING DELEGATE_CODEX_SANDBOX \
-          DELEGATE_PI_MODEL DELEGATE_OPENCODE_MODEL DELEGATE_CODEX_MODEL DELEGATE_CLAUDE_MODEL \
+    unset DELEGATE_EXECUTOR DELEGATE_VIA DELEGATE_MODE DELEGATE_EFFORT DELEGATE_THINKING \
+          DELEGATE_CODEX_SANDBOX DELEGATE_AGY_MODE \
+          DELEGATE_PI_MODEL DELEGATE_OPENCODE_MODEL DELEGATE_CODEX_MODEL DELEGATE_CLAUDE_MODEL DELEGATE_AGY_MODEL \
           DELEGATE_TUIOS_EXECUTOR DELEGATE_TUIOS_SESSION DELEGATE_TUIOS_TIMEOUT_MS DELEGATE_TUIOS_LINES \
           TUIOS_SESSION DELEGATE_TIMEOUT DELEGATE_KILL_GRACE DELEGATE_STUB_AUTH_STATUS DELEGATE_STUB_RUN_STATUS \
           DELEGATE_STUB_WRITE_FILE DELEGATE_STUB_RESULT DELEGATE_STUB_THREAD_ID DELEGATE_STUB_TUIOS_SERVER \
           DELEGATE_STUB_TUIOS_STATE DELEGATE_STUB_SESSION_ID DELEGATE_STUB_STOP_REASON DELEGATE_STUB_ERROR_MESSAGE \
           DELEGATE_STUB_SLEEP DELEGATE_STUB_HANG DELEGATE_STUB_PID_FILE DELEGATE_STUB_IGNORE_TERM \
-          DELEGATE_STUB_NOISE DELEGATE_STUB_SILENT
+          DELEGATE_STUB_NOISE DELEGATE_STUB_SILENT DELEGATE_STUB_CONV_ID DELEGATE_STUB_NO_SESSION \
+          DELEGATE_STUB_AGY_STATUS DELEGATE_STUB_AGY_ERROR DELEGATE_STUB_ACTUAL_MODEL \
+          DELEGATE_STUB_CLAUDE_IS_ERROR DELEGATE_STUB_CLAUDE_SUBTYPE
     : > "${DELEGATE_TEST_CALLS}"
 
     REPO="${TEST_DIR}/repo"
@@ -123,8 +126,8 @@ start_in_repo() {
 }
 
 @test "options without a value, unknown options and unknown executors exit 2" {
-    local cases=("--executor" "--via" "--model" "--session" "--thinking" "--timeout" "--bogus" "--executor nope"
-                 "--via tmux" "--timeout 5x" "--timeout 0") \
+    local cases=("--executor" "--via" "--model" "--target" "--mode" "--session" "--effort" "--thinking" "--timeout"
+                 "--bogus" "--executor nope" "--via tmux" "--mode bogus" "--timeout 5x" "--timeout 0") \
           option
 
     for option in "${cases[@]}"; do
@@ -259,7 +262,8 @@ start_in_repo() {
         "pi|pi: -p --mode json --no-approve --no-mcp --no-extensions --no-skills --no-prompt-templates --model zai/glm-5.3 --thinking medium --exclude-tools ask_question --append-system-prompt ${PROMPT} --session-dir ${DELEGATE_STATE_DIR}/sessions --session-id "
         "opencode|opencode: run --standalone --auto --model zai-coding-plan/glm-5.3 --session "
         "codex|codex: exec -s workspace-write --json --skip-git-repo-check --output-last-message "
-        "claude|claude: -p --model sonnet --permission-mode acceptEdits --output-format text --append-system-prompt "
+        "claude|claude: -p --model sonnet --permission-mode acceptEdits --output-format json --append-system-prompt "
+        "agy|agy: --output-format json --disable-slash-commands --mode auto -p "
     ) \
         entry \
         executor \
@@ -299,6 +303,13 @@ start_in_repo() {
     called_with "stdin: do the thing"
     called_with "quiet: true"
     called_with "--session-id "
+
+    : > "${DELEGATE_TEST_CALLS}"
+    run in_repo --executor agy "do the thing"
+    called_with "-p # Executor contract"
+    called_with "do the thing"
+    called_with "quiet: true"
+    not_called_with "--model"
 }
 
 @test "read-only maps to each executor's read tools" {
@@ -307,6 +318,7 @@ start_in_repo() {
         "opencode|--agent plan"
         "codex|-s read-only"
         "claude|--tools Read,Grep,Glob"
+        "agy|--mode plan"
     ) \
         entry \
         executor \
@@ -333,6 +345,7 @@ start_in_repo() {
         "opencode|--session round-2"
         "codex|codex: exec resume round-2"
         "claude|--resume round-2"
+        "agy|--resume round-2"
     ) \
         entry \
         executor \
@@ -379,6 +392,7 @@ start_in_repo() {
         "opencode|DELEGATE_OPENCODE_MODEL"
         "codex|DELEGATE_CODEX_MODEL"
         "claude|DELEGATE_CLAUDE_MODEL"
+        "agy|DELEGATE_AGY_MODEL"
     ) \
         entry \
         executor \
@@ -581,7 +595,8 @@ line spec"
         "pi|pi -- --model zai/glm-5.3 --no-approve --tools read,grep,find,ls"
         "opencode|opencode -- --model zai-coding-plan/glm-5.3 --agent plan"
         "codex|codex -- -s read-only"
-        "claude|claude -- --model sonnet --tools Read,Grep,Glob"
+        "claude|--env CLAUDE_QUIET=true claude -- --model sonnet --tools Read,Grep,Glob"
+        "agy|--env AGY_QUIET=true --env CLAUDE_QUIET=true agy -- --mode plan"
     ) \
         entry \
         executor \
@@ -760,4 +775,178 @@ none"
     run in_repo "do the thing"
     [ "${status}" -eq 0 ]
     [ -z "$(find "${DELEGATE_STATE_DIR}" -maxdepth 1 -name 'run.*')" ]
+}
+
+
+# --- agy, claude json, effort, and feedback preservation --------------------
+
+@test "agy reports conversation id, usage, actual model, mode override and non-SUCCESS errors" {
+    DELEGATE_STUB_CONV_ID=conv-42 DELEGATE_STUB_ACTUAL_MODEL="gemini-4-neon" \
+        DELEGATE_STUB_RESULT="agy finished" DELEGATE_AGY_MODE=accept-edits \
+        run in_repo --executor agy "do the thing"
+    [ "${status}" -eq 0 ]
+    has "- Executor: agy via direct"
+    has "- Actual model: gemini-4-neon"
+    has "- Usage: 150 in, 30 out, 12 thinking"
+    has "- Session: conv-42 (feedback round: delegate.sh --via direct --executor agy --session conv-42"
+    has "agy finished"
+    called_with "--mode accept-edits"
+
+    : > "${DELEGATE_TEST_CALLS}"
+    DELEGATE_STUB_NO_SESSION=1 run in_repo --executor agy "do the thing"
+    [ "${status}" -eq 0 ]
+    has "- Session: unknown (agy printed no session id; feedback round unavailable)"
+
+    DELEGATE_STUB_AGY_STATUS=ERROR DELEGATE_STUB_AGY_ERROR="quota exhausted" \
+        run in_repo --executor agy "do the thing"
+    [ "${status}" -eq 1 ]
+    has "- Status: failed (status ERROR)"
+    has "## Error"
+    has "quota exhausted"
+}
+
+@test "claude reports JSON usage, actual model and fails on is_error even when exit is 0" {
+    DELEGATE_STUB_RESULT="claude finished" run in_repo --executor claude "do the thing"
+    [ "${status}" -eq 0 ]
+    has "- Actual model: claude-sonnet-4"
+    has "- Usage: 120 in, 45 out, cost 0.042"
+    has "claude finished"
+    lacks '"type":"result"'
+
+    DELEGATE_STUB_CLAUDE_IS_ERROR=1 DELEGATE_STUB_CLAUDE_SUBTYPE=error_during_execution \
+        DELEGATE_STUB_RESULT="auth token expired" run in_repo --executor claude "do the thing"
+    [ "${status}" -eq 1 ]
+    has "- Status: failed (error_during_execution)"
+    has "## Error"
+    has "auth token expired"
+}
+
+@test "effort and thinking map across pi, agy and claude" {
+    local cases=(
+        "pi|--effort high|--thinking high"
+        "agy|--effort high|--effort high"
+        "agy|--thinking off|--effort none"
+        "agy|--thinking minimal|--effort low"
+        "claude|--effort high|--effort high"
+        "claude|--thinking xhigh|--effort max"
+        "claude|--thinking minimal|--effort low"
+    ) \
+        entry \
+        executor \
+        flag \
+        expected
+
+    for entry in "${cases[@]}"; do
+        executor="${entry%%|*}"
+        entry="${entry#*|}"
+        flag="${entry%%|*}"
+        expected="${entry#*|}"
+        : > "${DELEGATE_TEST_CALLS}"
+
+        # shellcheck disable=SC2086 # flag carries the option and value
+        run in_repo --executor "${executor}" ${flag} "do the thing"
+        [ "${status}" -eq 0 ]
+        called_with "${expected}"
+    done
+
+    : > "${DELEGATE_TEST_CALLS}"
+    run in_repo --executor claude --effort off "do the thing"
+    [ "${status}" -eq 0 ]
+    not_called_with "--effort"
+
+    : > "${DELEGATE_TEST_CALLS}"
+    run in_repo --executor agy "do the thing"
+    [ "${status}" -eq 0 ]
+    not_called_with "--effort"
+}
+
+@test "feedback round command preserves model, read-only and explicit effort" {
+    run in_repo --executor codex --model o3 --read-only --effort high --session round-2 "check"
+    [ "${status}" -eq 0 ]
+    has "delegate.sh --via direct --executor codex --session round-2 --model o3 --read-only --effort high"
+}
+
+@test "tuios passes model values without glob expansion and forwards effort" {
+    touch "${REPO}/model-match.txt"
+    run in_repo --via tuios --executor agy --model "model*" --effort high "do the thing"
+    [ "${status}" -eq 0 ]
+    called_with "--env AGY_QUIET=true --env CLAUDE_QUIET=true agy -- --model model* --effort high"
+    not_called_with "model-match.txt"
+}
+
+# --- multi-target (--target, --mode) ----------------------------------------
+
+@test "invalid target and mode combinations exit 2" {
+    local cases=(
+        "--target nope:foo"
+        "--target agy --executor claude"
+        "--target agy --model sonnet"
+        "--mode parallel"
+        "--mode fallback --target agy"
+        "--target agy --target claude --session s1"
+        "--mode parallel --target agy --target claude"
+    ) \
+        combo
+
+    for combo in "${cases[@]}"; do
+        # shellcheck disable=SC2086 # combo carries multiple flags
+        run in_repo ${combo} "do the thing"
+        [ "${status}" -eq 2 ]
+    done
+}
+
+@test "a single --target splits on the first colon and supports --session" {
+    run in_repo --target "opencode:ollama/qwen:32b" --session round-2 "do the thing"
+    [ "${status}" -eq 0 ]
+    has "- Executor: opencode via direct"
+    has "- Model: ollama/qwen:32b"
+    called_with "opencode: run --standalone --auto --model ollama/qwen:32b --session round-2"
+}
+
+@test "multiple --target with --read-only runs in parallel and builds a combined report" {
+    DELEGATE_STUB_RESULT="independent analysis" \
+        run in_repo --read-only --target agy:gemini-4-neon --target claude:sonnet "review this"
+    [ "${status}" -eq 0 ]
+    has "# Delegate multi-target report"
+    has "- Mode: parallel (read-only)"
+    has "- Targets: 2 (2 ok, 0 failed)"
+    has "- Read-only check: unchanged"
+    has "| agy:gemini-4-neon | ok |"
+    has "| claude:sonnet | ok |"
+    has "## Target 1: agy:gemini-4-neon"
+    has "## Target 2: claude:sonnet"
+    called_with "agy: --output-format json --disable-slash-commands --mode plan --model gemini-4-neon"
+    called_with "claude: -p --model sonnet"
+}
+
+@test "parallel multi-target exits 1 on partial failure while keeping successful results" {
+    DELEGATE_STUB_AGY_STATUS=ERROR DELEGATE_STUB_AGY_ERROR="rate limited" \
+        run in_repo --read-only --target agy --target claude:sonnet "review this"
+    [ "${status}" -eq 1 ]
+    has "- Targets: 2 (1 ok, 1 failed)"
+    has "| agy | failed (status ERROR) |"
+    has "| claude:sonnet | ok |"
+}
+
+@test "multiple --target without --read-only defaults to fallback and stops on first winner" {
+    hide pi
+    DELEGATE_STUB_RESULT="won by agy" \
+        run in_repo --target pi:zai/glm-5.3 --target agy --target claude:sonnet "implement it"
+    [ "${status}" -eq 0 ]
+    has "- Executor: agy via direct"
+    has "won by agy"
+    has "## Fallback attempts"
+    has "- pi:zai/glm-5.3:"
+    not_called_with "claude:"
+}
+
+@test "fallback reports all attempts and exits 1 when every target fails" {
+    hide pi
+    DELEGATE_STUB_AGY_STATUS=ERROR DELEGATE_STUB_AGY_ERROR="upstream error" \
+        run in_repo --mode fallback --read-only --target pi --target agy "review this"
+    [ "${status}" -eq 1 ]
+    has "- Mode: fallback (all 2 targets failed)"
+    has "## Target 1: pi"
+    has "## Target 2: agy"
+    has "upstream error"
 }

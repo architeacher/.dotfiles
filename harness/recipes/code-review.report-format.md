@@ -11,6 +11,10 @@ The layout of every code review report: the report of one `code-reviewer` agent 
 - Always state the scope (Full, Reduced‑scope, or Delta re‑review).
 - Keep headings, tables, column order, and icons stable across reviews, as in the template. An icon is followed by
   one space (`🔎 Evidence`).
+- Put a horizontal rule (`---`) surrounded by blank lines before every `##` and `###` section heading, except when a
+  `###` heading immediately follows its parent `##` heading with no content in between (`## Code Review` →
+  `### Summary`, or `## Standards` → its first `### {icon} {Section}`). Never add a trailing `---` at the end of the
+  report.
 - One row per criterion and per section, one card per finding. No prose between the tables and blocks. A cell
   without a value holds `—`. Write `|` in a cell as `\|`.
 - The count table has a row for every section the report covers (each section in Focus for one reviewer, all nine
@@ -87,6 +91,8 @@ The layout of every code review report: the report of one `code-reviewer` agent 
 
 🤖 Reviewed by Mochi (Code Reviewer Agent) · 📌 `{head SHA}`
 
+---
+
 ## Code Review: {target}
 
 ### Summary
@@ -111,6 +117,8 @@ The layout of every code review report: the report of one `code-reviewer` agent 
 | 📚 Repository standards | ✅ / ❌ / ⚠️ | 0 | 0 | 0 |
 | **Total** | — | 0 | 0 | 0 |
 
+---
+
 ## Spec
 
 [Or: “No linked issue” / “No acceptance criteria in the ticket”.]
@@ -119,9 +127,13 @@ The layout of every code review report: the report of one `code-reviewer` agent 
 |-------|-----------|-------------|------------|
 | #1: [criterion, at most 35 characters] | ✅ Met / ❌ Not met / ⚠️ Not verifiable | [`path:line`, test, or command result] | [limitation, or `—`] |
 
+---
+
 ### 🎯 Acceptance Criteria
 
 [Cards of unmet criteria and scope creep, or “None”.]
+
+---
 
 ## Standards
 
@@ -163,6 +175,10 @@ src/b/b.go:2  [only for a change at another place]
 - [line as it is]
 + [line as it should be]
 ```
+
+---
+
+[Repeat `### {icon} {Section}` and its cards for each other section with findings, separated by `---`.]
 ````
 
 ## Delta re-review

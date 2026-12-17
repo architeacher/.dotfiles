@@ -1,0 +1,32 @@
+{
+  "command-and-file-guard": {
+    "PreToolUse": [
+      {
+        "matcher": "run_command|read_file|view_file|write_file|edit_file|write_to_file|replace_file_content|multi_replace_file_content",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "./hooks/guard.sh",
+            "timeout": 5
+          }
+        ]
+      }
+    ]
+  },
+  "sound-alerts": {
+    "PreInvocation": [
+      {
+        "type": "command",
+        "command": "./hooks/notify.sh pre-invocation",
+        "timeout": 5
+      }
+    ],
+    "Stop": [
+      {
+        "type": "command",
+        "command": "./hooks/notify.sh stop",
+        "timeout": 5
+      }
+    ]
+  }
+}

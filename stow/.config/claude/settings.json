@@ -368,12 +368,21 @@
   },
   "spinnerTipsEnabled": true,
   "modelSettings": {
-    "opus": {},
     "claude-fable-5-2": {
-      "effortLevel": "max"
+      "autoCompactWindow": 1000000,
+      "effortLevel": "xhigh"
     },
     "claude-opus-5-5": {
-      "effortLevel": "max"
+      "autoCompactWindow": 1000000,
+      "effortLevel": "xhigh"
+    },
+    "claude-sonnet-5-5": {
+      "autoCompactWindow": 1000000,
+      "effortLevel": "xhigh"
+    },
+    "claude-sonnet-5": {
+      "autoCompactWindow": 1000000,
+      "effortLevel": "xhigh"
     }
   },
   "pluginConfigs": {

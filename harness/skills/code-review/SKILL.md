@@ -48,8 +48,8 @@ Also invoke it when:
 ## How to orchestrate
 
 The `code-reviewer` agent owns how to review: the blocking bar and the evidence rules. The checks live in
-`${CLAUDE_CONFIG_DIR:-$HOME/.config/claude}/recipes/code-review.standards.md`, which the agent loads itself. The
-report layout lives in `${CLAUDE_CONFIG_DIR:-$HOME/.config/claude}/recipes/code-review.report-format.md`, which the
+`${HARNESS_DIR:-$HOME/.dotfiles/harness}/recipes/code-review.standards.md`, which the agent loads itself. The
+report layout lives in `${HARNESS_DIR:-$HOME/.dotfiles/harness}/recipes/code-review.report-format.md`, which the
 agent loads for its own report and the orchestrator reads for the merged one (Step 8). Each step below names the
 Focus to dispatch; every Focus except `Acceptance Criteria` is a `##` section of the standards file. The reviewer
 never sees this file.
@@ -143,7 +143,7 @@ The orchestrator merges the verified results:
   the first of them in the section order.
 
 * Lay out the merged report once, in the report format the reviewers use. Read it with
-  `cat "${CLAUDE_CONFIG_DIR:-$HOME/.config/claude}/recipes/code-review.report-format.md"` before writing, and follow
+  `cat "${HARNESS_DIR:-$HOME/.dotfiles/harness}/recipes/code-review.report-format.md"` before writing, and follow
   its Rules and Template, plus its Delta re-review part for a delta re-review. The merged count table has a row for
   all nine sections. After merging, sort the findings and number their IDs as the format says. If the file is
   missing or unreadable, report COMMENT and say that the report format could not be loaded.

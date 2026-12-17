@@ -282,47 +282,49 @@ check_animation() {
 @test "_animation_parse: icons in the order things happen, a number repeats a move" {
     # <line, blanks taken out>|<steps>|<start in frames>|<slow motion in times>|<fade>|<scale in
     # thousandths>|<once it lands: the half rows of each bounce, > and < for each roll, a dot for
-    # each wait>|<skipped>. A frame is 30 ms: 0.72 s is frame 24, 1 s is frame 33. A ~ without a
-    # number slows down four times. Bounces, rolls and waits on the floor come in the order they are
-    # written; a wait before the first of them is at the top. Anything else is skipped and comes back
-    # last: a full stop is no wait.
+    # each wait>|<eyes>|<skipped>. A frame is 30 ms: 0.72 s is frame 24, 1 s is frame 33. A ~
+    # without a number slows down four times. Bounces, rolls and waits on the floor come in the
+    # order they are written; a wait before the first of them is at the top. Anything else is
+    # skipped and comes back last: a full stop is no wait.
     local cases=(
-        "↷⇅2↷⇅1↶2|||0|0|1000|> 4 > 2 < <|"
-        "←⇅½↶|<||0|0|1000|1 <|"
-        "↶·↶|||0|0|1000|< . <|"
-        "↷·2↶|||0|0|1000|> . . <|"
-        "·↶|.||0|0|1000|<|"
-        "⇅½↶.↶.↶|||0|0|1000|1 < < <|.."
-        "|||0|0|1000|0|"
-        "←2|<<||0|0|1000|0|"
-        "→⟳→|>(rr)>||0|0|1000|0|"
-        "↑↓⟲·3|^v(ll)...||0|0|1000|0|"
-        "⟳½⟲½2|rll||0|0|1000|0|"
-        "@0.72~░←2⟳←⇅½|<<(rr)<|24|4|1|1000|1|"
-        "@2.01~2░←3⇅½|<<<|67|2|1|1000|1|"
-        "@1⇅1||33|0|0|1000|2|"
-        "⇅½|||0|0|1000|1|"
-        "⇅1½|||0|0|1000|3|"
-        "⇅1.5|||0|0|1000|3|"
-        "⇅2|||0|0|1000|4|"
-        "⇅2⇅1⇅½|||0|0|1000|4 2 1|"
-        "⤢2|||0|0|2000|0|"
-        "⤢1½⇅1|||0|0|1500|2|"
-        "⤢|||0|0|1000|0|"
-        "~|||4|0|1000|0|"
-        "~2|||2|0|1000|0|"
-        "↙|(<v)||0|0|1000|0|"
-        "↗2|(>^)(>^)||0|0|1000|0|"
-        "[←↓⟲]|(<vll)||0|0|1000|0|"
-        "[↙⟲]2|(<vll)(<vll)||0|0|1000|0|"
-        "[←⟲½]2|(<l)(<l)||0|0|1000|0|"
-        "[←]|<||0|0|1000|0|"
-        "[·]|||0|0|1000|0|"
-        "[←⇅]|<||0|0|1000|0|⇅"
-        "[←|<||0|0|1000|0|["
-        "░|||0|1|1000|0|"
-        "x←?|<||0|0|1000|0|x?"
-        "@1.2.3||40|0|0|1000|0|.3"
+        "↷⇅2↷⇅1↶2|||0|0|1000|> 4 > 2 < <|0|"
+        "←⇅½↶|<||0|0|1000|1 <|0|"
+        "↶·↶|||0|0|1000|< . <|0|"
+        "↷·2↶|||0|0|1000|> . . <|0|"
+        "·↶|.||0|0|1000|<|0|"
+        "⇅½↶.↶.↶|||0|0|1000|1 < < <|0|.."
+        "|||0|0|1000|0|0|"
+        "←2|<<||0|0|1000|0|0|"
+        "→⟳→|>(rr)>||0|0|1000|0|0|"
+        "↑↓⟲·3|^v(ll)...||0|0|1000|0|0|"
+        "⟳½⟲½2|rll||0|0|1000|0|0|"
+        "@0.72~░←2⟳←⇅½|<<(rr)<|24|4|1|1000|1|0|"
+        "@2.01~2░←3⇅½|<<<|67|2|1|1000|1|0|"
+        "@1⇅1||33|0|0|1000|2|0|"
+        "⇅½|||0|0|1000|1|0|"
+        "⇅1½|||0|0|1000|3|0|"
+        "⇅1.5|||0|0|1000|3|0|"
+        "⇅2|||0|0|1000|4|0|"
+        "⇅2⇅1⇅½|||0|0|1000|4 2 1|0|"
+        "⤢2|||0|0|2000|0|0|"
+        "⤢1½⇅1|||0|0|1500|2|0|"
+        "⤢|||0|0|1000|0|0|"
+        "~|||4|0|1000|0|0|"
+        "~2|||2|0|1000|0|0|"
+        "↙|(<v)||0|0|1000|0|0|"
+        "↗2|(>^)(>^)||0|0|1000|0|0|"
+        "[←↓⟲]|(<vll)||0|0|1000|0|0|"
+        "[↙⟲]2|(<vll)(<vll)||0|0|1000|0|0|"
+        "[←⟲½]2|(<l)(<l)||0|0|1000|0|0|"
+        "[←]|<||0|0|1000|0|0|"
+        "[·]|||0|0|1000|0|0|"
+        "[←⇅]|<||0|0|1000|0|0|⇅"
+        "[←|<||0|0|1000|0|0|["
+        "░|||0|1|1000|0|0|"
+        "◉|||0|0|1000|0|1|"
+        "@0.00⤢2◉↷⇅2||0|0|0|2000|> 4|1|"
+        "x←?|<||0|0|1000|0|0|x?"
+        "@1.2.3||40|0|0|1000|0|0|.3"
     ) \
     entry line expected
 
@@ -1497,20 +1499,20 @@ check_animation() {
     done
 }
 
-@test "animation_play: at twice its size the art gets specify's shadow once it is in place" {
+@test "animation_play: at twice its size the art gets specify's shadow and slides to the top" {
     local drawn \
           redraw
 
     printf '▀▀\n' > "${BATS_TEST_TMPDIR}/bar.txt"
     animation_load "${BATS_TEST_TMPDIR}/bar.txt"
     ANIMATION_SCALE=2
-    # The canvas is twice the two rows of headroom, the row of the art and the row of the line.
-    redraw="${ANIMATION_ESCAPE}[?2026h${ANIMATION_ESCAPE}[8A${ANIMATION_ESCAPE}[J"
+    # The final slide step erases 6 rows (4 blank + 2 logo rows) and leaves 3 empty lines above the logo.
+    redraw="${ANIMATION_ESCAPE}[?2026h${ANIMATION_ESCAPE}[6A${ANIMATION_ESCAPE}[J"
 
     drawn="$(animation_play 2>&1)"
 
-    # The last frame: the headroom and the row the line left, then the art doubled with its shadow.
-    [ "${drawn##*"${redraw}"}" == $'\n\n\n\n\n\n  ████╗\n  ╚═══╝\n'"${ANIMATION_ESCAPE}[?2026l" ]
+    # The last frame: three blank lines above the art doubled with its shadow.
+    [ "${drawn##*"${redraw}"}" == $'\n\n\n  ████╗\n  ╚═══╝\n'"${ANIMATION_ESCAPE}[?2026l" ]
 }
 
 # --- edge cases & regressions ----------------------------------------------
@@ -1625,4 +1627,174 @@ check_animation() {
 
     animation_canvas_height 2 4
     [ "${REPLY}" -eq 14 ]
+}
+
+@test "_animation_paint_eyes: inverts truecolor, 256-color, or reverse video when colors are off" {
+    local esc="${ANIMATION_ESCAPE}" \
+          reset="${ANIMATION_ESCAPE}[0m" \
+          entry style glyphs expected
+    local cases=(
+        "${esc}[38;2;177;185;249m|▪▪|${esc}[48;2;177;185;249m${esc}[38;2;11;12;17m▪▪${reset}${esc}[38;2;177;185;249m"
+        "${esc}[38;2;177;185;249m|▪━|${esc}[48;2;177;185;249m${esc}[38;2;11;12;17m▪━${reset}${esc}[38;2;177;185;249m"
+        "${esc}[38;5;147m|▪▪|${esc}[48;5;147m${esc}[38;5;232m▪▪${reset}${esc}[38;5;147m"
+        "|▪▪|${esc}[7m▪▪${esc}[27m"
+        "<1>|▪▪|▪▪"
+    )
+
+    ANIMATION_RESET="${reset}"
+    for entry in "${cases[@]}"; do
+        IFS='|' read -r style glyphs expected <<< "${entry}"
+        _animation_paint_eyes "${style}" "${glyphs}"
+        [ "${REPLY}" == "${expected}" ] || { echo "${entry}: '${REPLY}'"; return 1; }
+    done
+}
+
+@test "animation_frame: piece marked with ◉ gets open eyes on final and winks on wink at scale 2" {
+    (( ${#ANIMATION_FULL} == 1 )) || skip "the shell counts bytes, not characters, in this locale"
+
+    local esc="${ANIMATION_ESCAPE}" \
+          row_color="${ANIMATION_ESCAPE}[38;2;177;185;249m" \
+          eye_open="${ANIMATION_ESCAPE}[48;2;177;185;249m${ANIMATION_ESCAPE}[38;2;11;12;17m▪▪${ANIMATION_ESCAPE}[0m${ANIMATION_ESCAPE}[38;2;177;185;249m" \
+          eye_wink="${ANIMATION_ESCAPE}[48;2;177;185;249m${ANIMATION_ESCAPE}[38;2;11;12;17m▪━${ANIMATION_ESCAPE}[0m${ANIMATION_ESCAPE}[38;2;177;185;249m"
+
+    printf '▀ ▀\n' > "${BATS_TEST_TMPDIR}/dot.txt"
+    printf 'A =\n===\nA ◉\n' > "${BATS_TEST_TMPDIR}/dot-anim.txt"
+    animation_load "${BATS_TEST_TMPDIR}/dot.txt" "${BATS_TEST_TMPDIR}/dot-anim.txt"
+    ANIMATION_SCALE=2
+    ANIMATION_RESET="${esc}[0m"
+    ANIMATION_ROW_STYLES=("${row_color}" "${esc}[38;2;255;255;255m")
+    _animation_shadow
+
+    animation_frame "${ANIMATION_RESTS[0]}" final
+    [[ "${REPLY}" == *"${row_color}${eye_open}╗ ██╗"* ]]
+
+    animation_frame "${ANIMATION_RESTS[0]}" wink
+    [[ "${REPLY}" == *"${row_color}${eye_wink}╗ ██╗"* ]]
+
+    # At scale 1 the single cell is too small for eyes: piece stays unchanged.
+    ANIMATION_SCALE=1
+    _animation_shadow
+    animation_frame "${ANIMATION_RESTS[0]}" final
+    [[ "${REPLY}" == *"▀ ▀"* ]]
+    [[ "${REPLY}" != *"▪"* ]]
+}
+
+@test "animation_eye_glyph: cycles all three expression beats and repeats" {
+    # Beat 1 (0..32): hollow ○○ -> glance -> blink -> wink -> happy -> rest
+    # Beat 2 (33..67): solid ●● -> fisheye ◉◉ -> glance -> blink -> wink -> happy -> rest
+    # Beat 3 (68..86): short ○○ -> wink -> rest; then wraps back to tick 0.
+    local cases=(
+        "0|○○"
+        "4|▝▝"
+        "7|▘▘"
+        "12|━━"
+        "15|▪━"
+        "18|◠◠"
+        "25|▪▪"
+        "33|●●"
+        "35|◉◉"
+        "38|▝▝"
+        "49|▪━"
+        "68|○○"
+        "71|▪━"
+        "80|▪▪"
+        "87|○○"
+        "120|●●"
+    ) \
+    entry tick expected
+
+    for entry in "${cases[@]}"; do
+        IFS='|' read -r tick expected <<< "${entry}"
+        animation_eye_glyph "${tick}"
+        [ "${REPLY}" == "${expected}" ] || { echo "tick ${tick}: '${REPLY}'"; return 1; }
+    done
+
+    # Sad 3-beat mood cycle (Beat 1: 0..32, Beat 2: 33..66, Beat 3: 67..83; total 84 ticks).
+    local sad_cases=(
+        "0|┳┳"
+        "4|▖▖"
+        "7|▗▗"
+        "10|··"
+        "12|━━"
+        "16|╥╥"
+        "20|▾▾"
+        "23|▗▖"
+        "33|××"
+        "36|╭╮"
+        "40|▖▗"
+        "46|──"
+        "48|▃▃"
+        "51|▄▄"
+        "54|╰╯"
+        "57|┬┬"
+        "67|▾▾"
+        "70|╥╥"
+        "74|··"
+        "84|┳┳"
+    )
+    for entry in "${sad_cases[@]}"; do
+        IFS='|' read -r tick expected <<< "${entry}"
+        animation_eye_glyph "${tick}" sad
+        [ "${REPLY}" == "${expected}" ] || { echo "sad tick ${tick}: '${REPLY}'"; return 1; }
+    done
+}
+
+@test "animation_play: piece with ◉ slides to the top, then plays Beat 1 expressions and rests open" {
+    (( ${#ANIMATION_FULL} == 1 )) || skip "the shell counts bytes, not characters, in this locale"
+
+    local drawn
+
+    printf '▀\n' > "${BATS_TEST_TMPDIR}/dot.txt"
+    printf 'A\n=\nA ◉\n' > "${BATS_TEST_TMPDIR}/dot-anim.txt"
+    animation_load "${BATS_TEST_TMPDIR}/dot.txt" "${BATS_TEST_TMPDIR}/dot-anim.txt"
+    _animation_draw_settled() { printf '%s:%s:%s\n' "${2}" "${3}" "${4}"; }
+
+    ANIMATION_SCALE=2
+    drawn="$(animation_play 2> /dev/null)"
+    # Slides pad 5..3 first (leaving 3 empty lines), then plays Beat 1 expressions at pad 3, ending ▪▪.
+    [[ "${drawn}" == *"8:5:"* ]]
+    [[ "${drawn}" == *"6:3:"* ]]
+    [[ "${drawn}" == *"5:3:"*"○○"* ]]
+    [[ "${drawn}" == *"5:3:"*"▝▝"* ]]
+    [[ "${drawn}" == *"5:3:"*"▘▘"* ]]
+    [[ "${drawn}" == *"5:3:"*"━━"* ]]
+    [[ "${drawn}" == *"5:3:"*"▪━"* ]]
+    [[ "${drawn}" == *"5:3:"*"◠◠"* ]]
+    [[ "${drawn##*5:3:}" == *"▪▪"* ]]
+
+    # With ANIMATION_DEFER_EYES=1 (used by progress_banner), eyes wait for progress_confirm.
+    ANIMATION_DEFER_EYES=1
+    drawn="$(animation_play 2> /dev/null)"
+    [[ "${drawn}" == *"6:3:"* ]]
+    [[ "${drawn}" != *"○○"* ]]
+    [[ "${drawn}" != *"▪━"* ]]
+    ANIMATION_DEFER_EYES=0
+
+    # At scale 1 leading=3 already matches ANIMATION_TOP_PADDING=3, and no eye expressions run.
+    ANIMATION_SCALE=1
+    drawn="$(animation_play 2> /dev/null)"
+    [[ "${drawn}" != *"○○"* ]]
+    [[ "${drawn}" != *"▪━"* ]]
+}
+
+@test "animation_pointer_push and animation_pointer_pop: emit OSC 22 arrow set/reset only when enabled" {
+    local before_exit \
+          out
+
+    # Disabled by default in a pipe (non-tty stderr).
+    out="$(animation_pointer_push 2>&1; animation_pointer_pop 2>&1)"
+    [ -z "${out}" ]
+
+    # Enabled: emits plain OSC 22 set (no > prefix, Ghostty-compatible) and resets once depth hits 0.
+    before_exit="$(trap -p EXIT)"
+    out="$(
+        _animation_pointer_enabled() { return 0; }
+        animation_pointer_push 2>&1
+        animation_pointer_push pointer 2>&1
+        animation_pointer_pop 2>&1
+        animation_pointer_pop 2>&1
+        animation_pointer_pop 2>&1
+    )"
+    [ "${out}" == "${ANIMATION_ESCAPE}]22;default${ANIMATION_ST}${ANIMATION_ESCAPE}]22;pointer${ANIMATION_ST}${ANIMATION_ESCAPE}]22;${ANIMATION_ST}" ]
+    [ "$(trap -p EXIT)" == "${before_exit}" ]
 }

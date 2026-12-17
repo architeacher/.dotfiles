@@ -1113,3 +1113,19 @@ context_start() {
     [ "$(visible_width "${lines[0]}")" -eq "$((120 - right_margin))" ]
     [ "$(visible_width "${lines[1]}")" -eq "$((120 - right_margin))" ]
 }
+
+@test "main: renders an API-authenticated Claude payload without rate_limits cleanly" {
+    local payload
+
+    payload="{\"workspace\":{\"current_dir\":\"${TEST_DIR}\"},\"model\":{\"display_name\":\"Opus 5.5\"},\"context_window\":{\"used_percentage\":52,\"context_window_size\":1000000,\"current_usage\":{\"input_tokens\":520000,\"output_tokens\":1200}},\"cost\":{\"total_cost_usd\":77.65,\"total_duration_ms\":1747066745}}"
+
+    run bash -c "printf '%s' '${payload}' \
+        | COLUMNS=120 NO_COLOR=1 '${BATS_TEST_DIRNAME}/../stow/.config/claude/status_line.sh'"
+
+    [ "${status}" -eq 0 ]
+    [ "${#lines[@]}" -eq 2 ]
+    [[ "${lines[0]}" == *" ${icon_duration} 485h 17m  ${icon_model} Opus 5.5 "* ]]
+    [[ "${lines[1]}" != *"5h "* ]]
+    [[ "${lines[1]}" != *"7d "* ]]
+    [[ "${lines[1]}" == *"${icon_context} ▰▰▰▰▰▱▱▱▱▱ 52.0% 520K · ↑ 1K · ${icon_cost} \$77.65" ]]
+}

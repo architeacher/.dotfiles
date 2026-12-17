@@ -11,6 +11,35 @@ _animation_render_init() {
     readonly ANIMATION_SHADES="░▒▓"
     # The SGR attribute of the faint shade.
     readonly ANIMATION_FAINT=2
+    # Eyes drawn on pieces marked with ◉ once the art settles at scale 2, open and winking.
+    readonly ANIMATION_EYES_OPEN="▪▪"
+    readonly ANIMATION_EYES_WINK="▪━"
+    readonly ANIMATION_EYE_RGB="11;12;17"
+    readonly ANIMATION_EYE_256=232
+    # Expressive eye cycle ("<glyphs>:<ticks of 100ms>"):
+    #   Beat 1 (0..8):  hollow surprised ○○ -> glance right/left -> blink -> wink -> happy -> rest
+    #   Beat 2 (9..18): solid/fisheye surprised ●● ◉◉ -> glance right/left -> blink -> wink -> happy -> rest
+    #   Beat 3 (19..21): short beat ○○ -> wink -> rest
+    ANIMATION_EYE_CYCLE=(
+        "○○:4" "▝▝:3" "▘▘:3" "▪▪:2" "━━:1" "▪▪:2" "▪━:3" "◠◠:3" "▪▪:12"
+        "●●:2" "◉◉:3" "▝▝:3" "▘▘:3" "▪▪:2" "━━:1" "▪▪:2" "▪━:3" "◠◠:3" "▪▪:13"
+        "○○:3" "▪━:3" "▪▪:13"
+    )
+    readonly ANIMATION_EYE_CYCLE
+    # Sad eye cycle ("<glyphs>:<ticks of 100ms>") in the same 3-beat style when "No" is highlighted:
+    #   Beat 1: crying ┳┳ -> look down-left/right -> deflated ·· -> sigh ━━ -> tears ╥╥ -> downcast ▾▾ -> puppy ▗▖
+    #   Beat 2: defeated ×× -> droopy ╭╮ -> outward/inward ▖▗ ▗▖ -> flat ── -> half-shut ▃▃ ▄▄ -> curve ╰╯ -> ┬┬
+    #   Beat 3: short beat ▾▾ -> tears ╥╥ -> deflated ··
+    ANIMATION_EYE_SAD_CYCLE=(
+        "┳┳:4" "▖▖:3" "▗▗:3" "··:2" "━━:2" "··:2" "╥╥:4" "▾▾:3" "▗▖:10"
+        "××:3" "╭╮:4" "▖▗:3" "▗▖:3" "──:2" "▃▃:3" "▄▄:3" "╰╯:3" "┬┬:10"
+        "▾▾:3" "╥╥:4" "··:10"
+    )
+    readonly ANIMATION_EYE_SAD_CYCLE
+    # Active expression steps of Beat 1 (before its trailing rest), played right after sliding up.
+    readonly ANIMATION_EYE_BEAT1_STEPS=8
+    # Initial neutral ticks (500ms) after the confirmation prompt appears before Beat 1 starts.
+    readonly ANIMATION_EYE_PROMPT_DELAY=5
 
     # For each style of ANIMATION_COLORS, the stages of a piece that fades in: one for each shade, at
     # color * <number of shades> + stage. Set by animation_set_fades, empty when colors are off.
@@ -20,6 +49,67 @@ _animation_render_init() {
     ANIMATION_SHADOWED=()
     # Precomputed doubled resting runs for ANIMATION_SCALE=2, two halves per run at index * 2 + half.
     ANIMATION_RUNS_DOUBLED=()
+    # Compact settled logo layout (updated by _animation_settled_frame) for sliding and idle eyes.
+    ANIMATION_SETTLED_ROWS=0
+    ANIMATION_SETTLED_LEADING=0
+    ANIMATION_SETTLED_EYE_UP=0
+    ANIMATION_SETTLED_EYE_COL=0
+    ANIMATION_SETTLED_EYE_STYLE=""
+    # Nesting depth of OSC 22 pointer pushes, and whether this module installed signal traps.
+    _animation_pointer_depth=0
+    _animation_pointer_trapped_int=0
+    _animation_pointer_trapped_term=0
+}
+
+# True when stderr is a terminal that may understand OSC 22 pointer-shape sequences.
+_animation_pointer_enabled() {
+    [[ -t 2 && "${TERM:-dumb}" != "dumb" ]]
+}
+
+# Installs INT/TERM pointer-restore traps once, leaving any caller-owned traps and EXIT untouched.
+_animation_pointer_trap() {
+    (( _animation_pointer_depth == 0 )) || return 0
+
+    if [[ -z "$(trap -p INT)" ]]; then
+        trap 'animation_pointer_pop; trap - INT; kill -INT $$' INT
+        _animation_pointer_trapped_int=1
+    fi
+    if [[ -z "$(trap -p TERM)" ]]; then
+        trap 'animation_pointer_pop; trap - TERM; kill -TERM $$' TERM
+        _animation_pointer_trapped_term=1
+    fi
+}
+
+# usage: animation_pointer_push [shape]
+# Switches the terminal's mouse pointer (OSC 22, e.g. Ghostty/Kitty) to <shape> (default: "default",
+# the normal arrow) without enabling mouse tracking, so scrolling and text selection stay intact.
+animation_pointer_push() {
+    local shape="${1:-default}"
+
+    _animation_pointer_enabled || return 0
+    _animation_pointer_trap
+
+    _animation_pointer_depth=$(( _animation_pointer_depth + 1 ))
+    printf '%s]22;%s%s' "${ANIMATION_ESCAPE}" "${shape}" "${ANIMATION_ST}" >&2
+}
+
+# usage: animation_pointer_pop
+# Restores the terminal's native mouse pointer (empty OSC 22 reset) once all pushes unwind.
+animation_pointer_pop() {
+    (( _animation_pointer_depth > 0 )) || return 0
+
+    _animation_pointer_depth=$(( _animation_pointer_depth - 1 ))
+    (( _animation_pointer_depth == 0 )) || return 0
+
+    printf '%s]22;%s' "${ANIMATION_ESCAPE}" "${ANIMATION_ST}" >&2
+    (( _animation_pointer_trapped_int == 0 )) || {
+        trap - INT
+        _animation_pointer_trapped_int=0
+    }
+    (( _animation_pointer_trapped_term == 0 )) || {
+        trap - TERM
+        _animation_pointer_trapped_term=0
+    }
 }
 
 # usage: animation_canvas_height [scale] [height]  (REPLY: rows of the canvas)
@@ -292,8 +382,8 @@ animation_frame() {
         ends[line]=0
     done
 
-    if [[ "${base}" == "final" ]]; then
-        _animation_rests_final "${style}"
+    if [[ "${base}" == "final" || "${base}" == "wink" ]]; then
+        _animation_rests_final "${style}" "${base}"
     else
         _animation_rests "${frame}" "${base}" "${style}"
     fi
@@ -380,12 +470,293 @@ _animation_rests() {
     done
 }
 
-# usage: _animation_rests_final <style>
-# A step of animation_frame for base "final": each non-blank row in a style of ANIMATION_ROW_STYLES
-# (or ANIMATION_COLORS) in turn, lowered into the row of the line, at twice its size with specify's
-# shadow (see _animation_shadow).
+# usage: _animation_eye_row <piece>  (REPLY: row index in ANIMATION_SHADOWED)
+# The row of ANIMATION_SHADOWED where that piece's top-left doubled block ("██") sits. False when
+# the piece has no full-block pair at its top-left corner.
+_animation_eye_row() {
+    local top=$(( ANIMATION_TOPS[${1}] * 2 )) \
+          col=$(( ANIMATION_LEFTS[${1}] * 2 )) \
+          pair="${ANIMATION_FULL}${ANIMATION_FULL}" \
+          line
+
+    line="${ANIMATION_SHADOWED[top]:-}"
+    if [[ "${line:col:2}" == "${pair}" ]]; then
+        REPLY="${top}"
+        return 0
+    fi
+
+    line="${ANIMATION_SHADOWED[top + 1]:-}"
+    if [[ "${line:col:2}" == "${pair}" ]]; then
+        REPLY=$(( top + 1 ))
+        return 0
+    fi
+
+    return 1
+}
+
+# True at twice the size when at least one piece marked with ◉ has a doubled full-block pair.
+_animation_has_eyes() {
+    local piece
+
+    (( ANIMATION_SCALE == 2 && ${#ANIMATION_SHADOWED[@]} > 0 )) || return 1
+
+    for (( piece = 0; piece < ${#ANIMATION_EYES[@]}; piece++ )); do
+        (( ANIMATION_EYES[piece] == 1 )) || continue
+        _animation_eye_row "${piece}" && return 0
+    done
+
+    return 1
+}
+
+# usage: _animation_paint_eyes <row style> <glyphs>  (REPLY: styled glyphs, then row style restored)
+# Paints the eye glyphs inverted inside the row's block color so the 2x1 cell silhouette stays solid:
+# background = row color, foreground = dark eye color (truecolor or 256-color), or reverse video
+# when colors are off.
+_animation_paint_eyes() {
+    local color="${1}" \
+          glyphs="${2}" \
+          tail \
+          red \
+          green \
+          blue \
+          index \
+          bg \
+          fg
+
+    case "${color}" in
+        *"38;2;"*)
+            tail="${color##*38;2;}"
+            tail="${tail%m}"
+            red="${tail%%;*}"
+            tail="${tail#*;}"
+            green="${tail%%;*}"
+            tail="${tail#*;}"
+            blue="${tail%%;*}"
+            bg="${ANIMATION_ESCAPE}[48;2;${red};${green};${blue}m"
+            fg="${ANIMATION_STYLE_EYE:-${ANIMATION_ESCAPE}[38;2;${ANIMATION_EYE_RGB}m}"
+            REPLY="${bg}${fg}${glyphs}${ANIMATION_RESET}${color}"
+            ;;
+        *"38;5;"*)
+            index="${color##*38;5;}"
+            index="${index%m}"
+            index="${index%%;*}"
+            bg="${ANIMATION_ESCAPE}[48;5;${index}m"
+            fg="${ANIMATION_STYLE_EYE:-${ANIMATION_ESCAPE}[38;5;${ANIMATION_EYE_256}m}"
+            REPLY="${bg}${fg}${glyphs}${ANIMATION_RESET}${color}"
+            ;;
+        "" | "${ANIMATION_ESCAPE}["*)
+            REPLY="${ANIMATION_ESCAPE}[7m${glyphs}${ANIMATION_ESCAPE}[27m"
+            ;;
+        *)
+            REPLY="${glyphs}"
+            ;;
+    esac
+}
+
+# usage: animation_eye_glyph <tick> [mood]  (REPLY: 2-cell eye glyphs for that 100ms tick)
+# Repeats ANIMATION_EYE_CYCLE (default) or ANIMATION_EYE_SAD_CYCLE (when mood is "sad") indefinitely.
+animation_eye_glyph() {
+    local tick="${1}" \
+          mood="${2:-normal}" \
+          cycle=() \
+          total=0 \
+          elapsed=0 \
+          index \
+          entry \
+          duration
+
+    if [[ "${mood}" == "sad" ]]; then
+        cycle=("${ANIMATION_EYE_SAD_CYCLE[@]}")
+    else
+        cycle=("${ANIMATION_EYE_CYCLE[@]}")
+    fi
+
+    for (( index = 0; index < ${#cycle[@]}; index++ )); do
+        entry="${cycle[index]}"
+        total=$(( total + ${entry##*:} ))
+    done
+
+    REPLY="${ANIMATION_EYES_OPEN}"
+    (( total > 0 )) || return 0
+
+    tick=$(( tick % total ))
+    for (( index = 0; index < ${#cycle[@]}; index++ )); do
+        entry="${cycle[index]}"
+        duration="${entry##*:}"
+        if (( tick < elapsed + duration )); then
+            REPLY="${entry%%:*}"
+            return 0
+        fi
+        elapsed=$(( elapsed + duration ))
+    done
+}
+
+# usage: animation_eye_paint <glyphs>  (REPLY: styled eye cells ready to paint onto the settled logo)
+animation_eye_paint() {
+    _animation_paint_eyes "${ANIMATION_SETTLED_EYE_STYLE}" "${1}"
+    [[ -z "${ANIMATION_RESET}" ]] || REPLY="${REPLY%"${ANIMATION_SETTLED_EYE_STYLE}"}"
+}
+
+# usage: _animation_apply_eyes <row> <text> <color> <base or glyphs>  (REPLY: row text with eyes spliced in)
+# Replaces the doubled "██" block of any piece marked with ◉ on <row> with open, winking, or custom
+# eye glyphs. Splices right-to-left by column so ANSI sequences on the right do not shift left indices.
+_animation_apply_eyes() {
+    local row="${1}" \
+          text="${2}" \
+          color="${3}" \
+          spec="${4}" \
+          glyphs \
+          cols=() \
+          col \
+          index \
+          max_index \
+          piece \
+          swap
+
+    REPLY="${text}"
+    (( ANIMATION_SCALE == 2 && ${#ANIMATION_SHADOWED[@]} > 0 && ${#ANIMATION_EYES[@]} > 0 )) || return 0
+
+    case "${spec}" in
+        "" | final) glyphs="${ANIMATION_EYES_OPEN}" ;;
+        wink) glyphs="${ANIMATION_EYES_WINK}" ;;
+        *) glyphs="${spec}" ;;
+    esac
+
+    for (( piece = 0; piece < ${#ANIMATION_EYES[@]}; piece++ )); do
+        (( ANIMATION_EYES[piece] == 1 )) || continue
+        _animation_eye_row "${piece}" || continue
+        (( REPLY == row )) || continue
+        cols+=("$(( ANIMATION_LEFTS[piece] * 2 ))")
+    done
+
+    REPLY="${text}"
+    (( ${#cols[@]} > 0 )) || return 0
+
+    # Sort columns descending so splicing right-to-left keeps earlier indices valid.
+    for (( index = 0; index < ${#cols[@]}; index++ )); do
+        max_index="${index}"
+        for (( piece = index + 1; piece < ${#cols[@]}; piece++ )); do
+            (( cols[piece] <= cols[max_index] )) || max_index="${piece}"
+        done
+        swap="${cols[index]}"
+        cols[index]="${cols[max_index]}"
+        cols[max_index]="${swap}"
+    done
+
+    _animation_paint_eyes "${color}" "${glyphs}"
+    for (( index = 0; index < ${#cols[@]}; index++ )); do
+        col="${cols[index]}"
+        text="${text:0:col}${REPLY}${text:col + 2}"
+    done
+    REPLY="${text}"
+}
+
+# Locates the first piece marked with ◉ on ANIMATION_SHADOWED, updating eye_row and eye_col in its caller.
+_animation_first_eye() {
+    local piece
+
+    _animation_has_eyes || return 0
+
+    for (( piece = 0; piece < ${#ANIMATION_EYES[@]}; piece++ )); do
+        (( ANIMATION_EYES[piece] == 1 )) || continue
+        _animation_eye_row "${piece}" || continue
+        eye_row="${REPLY}"
+        eye_col=$(( ANIMATION_LEFTS[piece] * 2 ))
+        return 0
+    done
+}
+
+# usage: _animation_settled_frame [glyphs]  (REPLY: visible settled rows, no leading blank headroom)
+# Builds the compact settled logo and records ANIMATION_SETTLED_ROWS, ANIMATION_SETTLED_LEADING, and
+# the eye overlay coordinates (ANIMATION_SETTLED_EYE_UP, _COL, _STYLE) for sliding and idle animation.
+_animation_settled_frame() {
+    local glyphs="${1:-${ANIMATION_EYES_OPEN}}" \
+          colors="${#ANIMATION_COLORS[@]}" \
+          height="${#ANIMATION_ART[@]}" \
+          first_row=-1 \
+          last_row=-1 \
+          eye_row=-1 \
+          eye_col=0 \
+          eye_style="" \
+          rendered=() \
+          shown=0 \
+          body="" \
+          color \
+          row \
+          text
+
+    ANIMATION_SETTLED_ROWS=0
+    ANIMATION_SETTLED_LEADING=0
+    ANIMATION_SETTLED_EYE_UP=0
+    ANIMATION_SETTLED_EYE_COL=0
+    ANIMATION_SETTLED_EYE_STYLE=""
+
+    _animation_first_eye
+
+    for (( row = 0; row < height * ANIMATION_SCALE; row++ )); do
+        text="${ANIMATION_ART[row]:-}"
+        (( ${#ANIMATION_SHADOWED[@]} == 0 )) || text="${ANIMATION_SHADOWED[row]:-}"
+        [[ -n "${text// /}" ]] || continue
+
+        color=""
+        (( colors == 0 )) || color="${ANIMATION_COLORS[shown % colors]}"
+        (( ${#ANIMATION_ROW_STYLES[@]} == 0 )) || color="${ANIMATION_ROW_STYLES[shown % ${#ANIMATION_ROW_STYLES[@]}]}"
+        (( row != eye_row )) || eye_style="${color}"
+
+        _animation_apply_eyes "${row}" "${text}" "${color}" "${glyphs}"
+        rendered[row]="${ANIMATION_INDENT}${color}${REPLY}${ANIMATION_RESET}"
+        (( first_row >= 0 )) || first_row="${row}"
+        last_row="${row}"
+        shown=$(( shown + 1 ))
+    done
+
+    if (( first_row < 0 )); then
+        REPLY=""
+        return 0
+    fi
+
+    for (( row = first_row; row <= last_row; row++ )); do
+        body+="${rendered[row]:-}${ANIMATION_NEWLINE}"
+    done
+
+    ANIMATION_SETTLED_ROWS=$(( last_row - first_row + 1 ))
+    ANIMATION_SETTLED_LEADING=$(( (ANIMATION_HEADROOM + 1) * ANIMATION_SCALE + first_row ))
+    REPLY="${body}"
+    (( eye_row >= 0 )) || return 0
+
+    ANIMATION_SETTLED_EYE_UP=$(( last_row - eye_row + 1 ))
+    ANIMATION_SETTLED_EYE_COL=$(( ${#ANIMATION_INDENT} + eye_col + 1 ))
+    ANIMATION_SETTLED_EYE_STYLE="${eye_style}"
+}
+
+# usage: _animation_draw_settled <milliseconds> <prev rows> <pad lines> <body text>
+# Redraws the settled logo over <prev rows> with <pad lines> blank lines above it, then waits.
+_animation_draw_settled() {
+    local milliseconds="${1}" \
+          prev_rows="${2}" \
+          pad="${3}" \
+          body="${4}" \
+          blanks="" \
+          index
+
+    for (( index = 0; index < pad; index++ )); do
+        blanks+="${ANIMATION_NEWLINE}"
+    done
+
+    printf '%s[?2026h%s[%dA%s[J%s%s%s[?2026l' \
+        "${ANIMATION_ESCAPE}" "${ANIMATION_ESCAPE}" "${prev_rows}" \
+        "${ANIMATION_ESCAPE}" "${blanks}" "${body}" "${ANIMATION_ESCAPE}" >&2
+
+    animation_wait "${milliseconds}"
+}
+
+# usage: _animation_rests_final <style> [base]
+# A step of animation_frame for base "final" or "wink": each non-blank row in a style of
+# ANIMATION_ROW_STYLES (or ANIMATION_COLORS) in turn, lowered into the row of the line, at twice its
+# size with specify's shadow (see _animation_shadow) and eyes on pieces marked with ◉.
 _animation_rests_final() {
     local style="${1}" \
+          base="${2:-final}" \
           colors="${#ANIMATION_COLORS[@]}" \
           height="${#ANIMATION_ART[@]}" \
           shown=0 \
@@ -402,7 +773,8 @@ _animation_rests_final() {
         (( colors == 0 )) || color="${ANIMATION_COLORS[shown % colors]}"
         (( ${#ANIMATION_ROW_STYLES[@]} == 0 )) || color="${ANIMATION_ROW_STYLES[shown % ${#ANIMATION_ROW_STYLES[@]}]}"
         color="${style:-${color}}"
-        lines[(ANIMATION_HEADROOM + 1) * ANIMATION_SCALE + row]="${color}${text}"
+        _animation_apply_eyes "${row}" "${text}" "${color}" "${base}"
+        lines[(ANIMATION_HEADROOM + 1) * ANIMATION_SCALE + row]="${color}${REPLY}"
         shown=$(( shown + 1 ))
     done
 }

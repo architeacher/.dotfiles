@@ -36,6 +36,7 @@ declare_global_vars() {
 # Runs a command or logs it under dry run.
 run_cmd() {
     [[ "${DRY_RUN}" == "true" ]] && { log_notice "DRY RUN: ${LOG_CODE}$*${LOG_CODE}"; return 0; }
+    [[ -t 1 && -n "${LOG_TEE_FILE:-}" ]] && { "$@" 2>&1 | tee -a "${LOG_TEE_FILE}"; return; }
 
     "$@"
 }
@@ -262,6 +263,12 @@ refuse_adopting_over_links() {
     [[ "${blocked}" -eq 0 ]]
 }
 
+build_agents() {
+    log_info "Generating harness agent definitions."
+
+    run_cmd bash "$(dirname "${BASH_SOURCE[0]}")/agents.sh" build
+}
+
 stow_config() {
     local dir="${1:-./stow/config}"
 
@@ -374,16 +381,20 @@ at_exit() {
         ;;
         INT | TERM | QUIT)
             progress_stop
+            progress_pin_stop
+            animation_pointer_pop
             log_critical "\n🦇 Bat luck out there!\n😥 Try hard next time."
             exit_status=1
         ;;
         EXIT)
             progress_stop
+            progress_pin_stop
+            animation_pointer_pop
             script_cleanup
             [[ "${ret}" == 0 ]] && {
                 log_info "${success}\n😎 May the odds be in your favour."
-                open raycast://confetti &
-                speak "${success}"
+                run_cmd open raycast://confetti &
+                run_cmd speak "${success}"
             }
         ;;
     esac
@@ -424,22 +435,27 @@ prepare() {
     include_env_vars "${ENV_FILE}"
     declare_global_vars
 
+    animation_pointer_push
     progress_banner "./assets/logo-blocks.txt" ".dotfiles Installer" "Install Mac software for the first time" \
         "./assets/logo-animation.txt"
 
     # A no ends the run here: main stays the plain sequence of its steps.
     confirm_install || {
+        animation_pointer_pop
         log_notice "Nothing installed."
 
         exit 0
     }
 
+    # Only from here on is there something to clean up and a result to announce.
+    trap_with_arg at_exit EXIT INT QUIT TERM
+
+    progress_pin_start "./assets/logo-blocks.txt" ".dotfiles Installer" \
+        "Install Mac software for the first time" "./assets/logo-animation.txt"
+
     # Nothing is printed about the run or created before the answer is yes.
     print_config
     create_dirs
-
-    # Only from here on is there something to clean up and a result to announce.
-    trap_with_arg at_exit EXIT INT QUIT TERM
 }
 
 # Package directory: whatever directly contains scripts/install.sh,
@@ -517,6 +533,8 @@ install() {
 
     progress_run "Homebrew" install_home_brew
     progress_run "Homebrew packages" install_home_brew_deps "./stow/.config/homebrew"
+
+    progress_run "Agents" build_agents
 
     # Stowing is necessary here, for the bat theme config file.
     progress_run "Stow" stow_config "./stow"

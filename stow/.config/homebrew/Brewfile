@@ -58,6 +58,7 @@ brew "carapace"                             # A multi-shell completion library a
 brew "coreutils"                            # ☢️ A list of commands from the GNU Core Utilities https://en.wikipedia.org/wiki/List_of_GNU_Core_Utilities_commands#File_Utilities.
 brew "direnv"                               # 🗂️ Loads and unloads environment variables depending on the current directory.
 brew "diffr"                                # ➖ Reviewing changes involves reading diffs.
+brew "docker-credential-helper"             # 🐳 Platform keystore credential helper for Docker.
 brew "duf"                                  # 💾 Disk Usage/Free Utility - a better 'df' alternative.
 brew "dust"                                 # 💿 A more intuitive version of du in rust.
 brew "eza"                                  # 📋 A modern alternative to ls.
@@ -143,6 +144,7 @@ brew "pi-coding-agent"                      # AI agent toolkit
 brew "specify"                              # 💫 A toolkit to help you get started with Spec-Driven Development.
 brew "tuios"                                # Terminal UI OS (Terminal Multiplexer)
 
+cask "antigravity-cli"                      # 🤖 Terminal interface for Antigravity agents
 cask "chatgpt"                              # 🤖 💬GPT.
 cask "claude"                               # 🤖 Claude.
 cask "claude-code"                          # 🤖 Claude code.

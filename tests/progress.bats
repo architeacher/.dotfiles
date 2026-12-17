@@ -655,7 +655,7 @@ count_cells() {
     # top row, at the fourth column of the terminal.
     [[ "${animated}" == "${blank}${blank}${blank}${blank}  ▀▀${LOG_NEWLINE}${redraw}"* ]]
     [[ "${animated#*"${redraw}"}" == "${LOG_ESCAPE}[4GB${LOG_NEWLINE}${blank}${blank}${blank}  ▀▀${LOG_NEWLINE}"* ]]
-    # After the last one: the logo in the row the line left, so below the headroom and a blank row.
+    # At scale 1 the 3 blank rows above the logo already match ANIMATION_TOP_PADDING=3.
     tail="${animated##*"${redraw}"}"
     [ "${tail/"${shown}"/}" == "${blank}${blank}${blank}${plain}" ]
 }
@@ -712,7 +712,7 @@ count_cells() {
     second_row="${lines[1]}"
     headline_style="${lines[2]}"
 
-    # The styles of the first two rows.
+    # The styles of the first two rows (3 blank lines above match ANIMATION_TOP_PADDING=3).
     [[ "${output##*"${redraw}"}" == "${blank}${blank}${blank}  ${first_row}A  C${LOG_ESCAPE}[0m${blank}  ${second_row}AB C${LOG_ESCAPE}[0m${blank}"* ]]
     # The terminal's own bright yellow, as Rich's bright_yellow is.
     [ "${headline_style}" == "${LOG_ESCAPE}[${LOG_ATTRIBUTE_BOLD};93m" ]
@@ -755,7 +755,7 @@ count_cells() {
     # The canvas is twice the two rows of headroom, the row of the logo and the row of the line. Of
     # the 80 columns the logo, 5 at twice its size with its shadow, starts after 37 blanks; the
     # headline of 19 characters and the subtitle of 20, each centered on its own, after 30.
-    local redraw="${LOG_ESCAPE}[?2026h${LOG_ESCAPE}[8A${LOG_ESCAPE}[J" \
+    local redraw="${LOG_ESCAPE}[?2026h${LOG_ESCAPE}[6A${LOG_ESCAPE}[J" \
           animated \
           logo \
           text
@@ -767,7 +767,7 @@ count_cells() {
 
     animated="$(progress_banner "${BATS_TEST_TMPDIR}/bar.txt" ".dotfiles Installer" "Install Mac software" 2>&1)"
 
-    [[ "${animated##*"${redraw}"}" == "${LOG_NEWLINE}"*"${logo}████╗${LOG_NEWLINE}${logo}╚═══╝${LOG_NEWLINE}"* ]]
+    [[ "${animated##*"${redraw}"}" == "${LOG_NEWLINE}${LOG_NEWLINE}${LOG_NEWLINE}${logo}████╗${LOG_NEWLINE}${logo}╚═══╝${LOG_NEWLINE}"* ]]
     [[ "${animated}" == *"${LOG_NEWLINE}${text}.dotfiles Installer${LOG_NEWLINE}${LOG_NEWLINE}${text}Install Mac software" ]]
 }
 
@@ -1249,4 +1249,143 @@ stand_in_ask_styles() {
     [[ "${drawn}" == *"${asked}" ]]
     [ -z "${_progress_ask_pid}" ]
     [ -z "$(jobs -p)" ]
+}
+
+@test "progress_ask_draw: updates the settled banner eye cells above the prompt when enabled" {
+    local esc="${LOG_ESCAPE}" \
+          out
+
+    _progress_banner_eye_up=7
+    _progress_banner_eye_col=5
+    ANIMATION_RESET="${esc}[0m"
+    ANIMATION_SETTLED_EYE_STYLE="${esc}[38;2;177;185;249m"
+
+    out="$(progress_ask_draw "Q" "○○" 2>&1)"
+    [[ "${out}" == "${esc}[?2026h${esc}7${esc}[4A"$'\r'"Q${esc}[K${esc}[7A${esc}[5G${esc}[48;2;177;185;249m${esc}[38;2;11;12;17m○○${esc}[0m${esc}8${esc}[?2026l" ]]
+}
+
+@test "progress_confirm: switches dot eyes to sad on No and back to normal on Yes" {
+    local moods="" \
+          stopped=0 \
+          status=0
+
+    fake_terminal
+    progress_interactive() { return 0; }
+    progress_ask_start() { moods+="${4:-normal}|"; _progress_ask_pid="fake"; }
+    progress_ask_halt() { _progress_ask_pid=""; }
+    progress_ask_stop() { stopped=$(( stopped + 1 )); _progress_ask_pid=""; }
+    typed "DUn"
+
+    progress_confirm "Choose an action:" "Install .dotfiles" "Do nothing" \
+        <<< "${REPLY}" 2> /dev/null || status="$?"
+
+    [ "${status}" -eq 1 ]
+    # Initial Yes (normal), Down -> No (sad), Up -> Yes (yes), n -> No (sad), stopped cleanly.
+    [ "${moods}" == "normal|sad|yes|sad|" ]
+    [ "${stopped}" -eq 1 ]
+}
+
+@test "progress_pin_start and progress_pin_stop: pins header with DECSTBM, captures logs, replays into scrollback, and removes temp file" {
+    local start_out="${BATS_TEST_TMPDIR}/start.out" \
+          step_out="${BATS_TEST_TMPDIR}/step.out" \
+          stop_out="${BATS_TEST_TMPDIR}/stop.out" \
+          log_file
+
+    fake_terminal
+    progress_terminal_size() { printf '30 100\n'; }
+    TERM_PROGRAM="ghostty"
+
+    progress_pin_start "${BATS_TEST_DIRNAME}/../assets/logo-blocks.txt" \
+        ".dotfiles Installer" "Install Mac software" \
+        "${BATS_TEST_DIRNAME}/../assets/logo-animation.txt" 2> "${start_out}"
+
+    [ "${_progress_top}" -gt 1 ]
+    [ "${_progress_pin_eye_row}" -gt 1 ]
+    [ "${_progress_pin_eye_col}" -gt 0 ]
+    log_file="${_progress_pin_log}"
+    [ -n "${log_file}" ]
+    [ -f "${log_file}" ]
+
+    # Emits synchronized header + DECSTBM scroll region + cursor placement below the header.
+    [ "${LOG_TEE_FILE}" == "${log_file}" ]
+    [[ "$(< "${start_out}")" == *"${LOG_ESCAPE}[?2026h${LOG_ESCAPE}[r${LOG_ESCAPE}[2J${LOG_ESCAPE}[H"* ]]
+    [[ "$(< "${start_out}")" == *".dotfiles Installer"* ]]
+    [[ "$(< "${start_out}")" == *"Install Mac software"* ]]
+    [[ "$(< "${start_out}")" == *"${LOG_ESCAPE}[${_progress_top};30r${LOG_ESCAPE}[${_progress_top};1H${LOG_ESCAPE}[?2026l" ]]
+
+    # Logger appends to LOG_TEE_FILE while pinned.
+    log_info "Brewing coffee for the installer" 2> /dev/null
+    [[ "$(< "${log_file}")" == *"Brewing coffee for the installer"* ]]
+
+    # progress_start and progress_stop preserve the pinned top margin instead of resetting to row 1.
+    progress_animate() { _progress_pid="fake"; }
+    progress_halt() { _progress_pid=""; }
+    progress_start "Homebrew" 2> "${step_out}"
+    [[ "$(< "${step_out}")" == *"${LOG_ESCAPE}[${_progress_top};29r"* ]]
+    progress_stop 2> "${step_out}"
+    [[ "$(< "${step_out}")" == *"${LOG_ESCAPE}[${_progress_top};30r"* ]]
+
+    # progress_pin_stop restores full scrollback, replays header + captured log, clears LOG_TEE_FILE, and deletes the temp file.
+    progress_pin_stop 2> "${stop_out}"
+    [ "${_progress_top}" -eq 1 ]
+    [ -z "${_progress_pin_log}" ]
+    [ -z "${LOG_TEE_FILE}" ]
+    [ "${_progress_pin_eye_row}" -eq 0 ]
+    [ ! -e "${log_file}" ]
+    [[ "$(< "${stop_out}")" == "${LOG_ESCAPE}[r${LOG_ESCAPE}[2J${LOG_ESCAPE}[H"* ]]
+    [[ "$(< "${stop_out}")" == *".dotfiles Installer"* ]]
+    [[ "$(< "${stop_out}")" == *"Brewing coffee for the installer"* ]]
+
+    # Idempotent when called a second time.
+    progress_pin_stop 2> "${stop_out}"
+    [ ! -s "${stop_out}" ]
+}
+
+@test "_progress_draw_bar: updates pinned eye cells atomically only when the expression changes" {
+    local out_plain \
+          out_eye \
+          out_same \
+          last_eyes=""
+
+    _progress_pin_eye_row=0
+    _progress_pin_eye_col=0
+    out_plain="$(_progress_draw_bar 30 "BAR" 0 2>&1)"
+    [ "${out_plain}" == "${LOG_ESCAPE}7${LOG_ESCAPE}[30;1HBAR${LOG_ESCAPE}[K${LOG_ESCAPE}8" ]
+
+    ANIMATION_SETTLED_EYE_STYLE="${LOG_ESCAPE}[38;2;255;155;106m"
+    _progress_pin_eye_row=7
+    _progress_pin_eye_col=42
+    out_eye="$(_progress_draw_bar 30 "BAR" 0 2>&1)"
+    [[ "${out_eye}" == "${LOG_ESCAPE}[?2026h${LOG_ESCAPE}7${LOG_ESCAPE}[30;1HBAR${LOG_ESCAPE}[K${LOG_ESCAPE}[7;42H"*"${LOG_ESCAPE}8${LOG_ESCAPE}[?2026l" ]]
+
+    # Same tick expression as last_eyes skips the eye cursor jump.
+    animation_eye_glyph 0
+    last_eyes="${REPLY}"
+    out_same="$(_progress_draw_bar 30 "BAR" 0 2>&1)"
+    [ "${out_same}" == "${LOG_ESCAPE}7${LOG_ESCAPE}[30;1HBAR${LOG_ESCAPE}[K${LOG_ESCAPE}8" ]
+}
+
+@test "progress_pin_start: falls back cleanly when disabled, on Warp, on short terminals, or without a tty" {
+    local cases=("disabled" "warp" "short" "notty") \
+          out \
+          case_name
+
+    for case_name in "${cases[@]}"; do
+        fake_terminal
+        PROGRESS_PIN=1
+        TERM_PROGRAM="ghostty"
+        progress_terminal_size() { printf '30 80\n'; }
+
+        case "${case_name}" in
+            disabled) PROGRESS_PIN=0 ;;
+            warp) TERM_PROGRAM="WarpTerminal" ;;
+            short) progress_terminal_size() { printf '10 80\n'; } ;;
+            notty) log_stderr_is_terminal() { return 1; } ;;
+        esac
+
+        out="$(progress_pin_start "${SMALL_LOGO}" "H" "S" "${SMALL_ANIMATION}" 2>&1)"
+        [ -z "${out}" ]
+        [ "${_progress_top}" -eq 1 ]
+        [ -z "${_progress_pin_log}" ]
+    done
 }

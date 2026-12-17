@@ -20,12 +20,20 @@ Thumbs.db
 private-*
 work-*
 
+/harness/agents/*
+!/harness/agents/src/
 /stow/.aws/*
 /stow/.config/atuin/
 /stow/.config/broot/
 /stow/.config/claude/*
 /stow/.config/containers/
 /stow/.config/fsh/
+/stow/.config/gemini/*
+!/stow/.config/gemini/AGENTS.md
+!/stow/.config/gemini/agents
+!/stow/.config/gemini/hooks/
+!/stow/.config/gemini/hooks.json
+!/stow/.config/gemini/skills
 /stow/.config/git/*-config
 /stow/.config/github-copilot/
 /stow/.config/homebrew/
@@ -37,6 +45,14 @@ work-*
 /stow/.config/zed/
 /stow/.config/zsh/local/
 /stow/.config/zsh/.zsh_sessions/
+/stow/.gemini/*
+!/stow/.gemini/AGENTS.md
+!/stow/.gemini/config/
+/stow/.gemini/config/*
+!/stow/.gemini/config/agents
+!/stow/.gemini/config/hooks
+!/stow/.gemini/config/hooks.json
+!/stow/.gemini/config/skills
 /stow/.local/
 /stow/.ssh/
 themes/

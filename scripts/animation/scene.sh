@@ -50,12 +50,18 @@ _animation_reset() {
     ANIMATION_FADING=()
     ANIMATION_SCALES=()
     ANIMATION_LANDINGS=()
+    ANIMATION_EYES=()
     ANIMATION_WHOLE=()
     ANIMATION_POSES=()
     ANIMATION_FIRSTS=()
     ANIMATION_SPRITES=()
     ANIMATION_SCALED=()
     ANIMATION_SHADOWED=()
+    ANIMATION_SETTLED_ROWS=0
+    ANIMATION_SETTLED_LEADING=0
+    ANIMATION_SETTLED_EYE_UP=0
+    ANIMATION_SETTLED_EYE_COL=0
+    ANIMATION_SETTLED_EYE_STYLE=""
 }
 
 # usage: _animation_halves <text>  (REPLY: "<halves> <rest of the text>")
@@ -79,7 +85,7 @@ _animation_halves() {
     REPLY="${REPLY} ${text}"
 }
 
-# usage: _animation_parse <line>  (REPLY: "<steps>|<start>|<slow>|<fade>|<scale>|<landings>|<skipped>")
+# usage: _animation_parse <line>  (REPLY: "<steps>|<start>|<slow>|<fade>|<scale>|<landings>|<eyes>|<skipped>")
 # Reads what follows the name of a piece in the scene file, blanks taken out. It is written in the
 # order things happen:
 #   @<seconds>  shows up then                ←  →  a column to the left, to the right
@@ -87,8 +93,8 @@ _animation_halves() {
 #   ░           fades in                     ⟳  ⟲  a quarter turn clockwise, counter-clockwise
 #                                            ⟳½ ⟲½ an eighth turn: a + turns into an ×
 #   ⤢<times>    starts that much bigger      ↖ ↗ ↘ ↙  a column and a row at once, up or down
-#   ⇅<rows>     bounces when it lands        [ ]   the moves in it at once, in one frame: [↙⟲]
-#                                            ·     waits a frame: at the top, or on the floor
+#   ◉           eyes and wink when settled   [ ]   the moves in it at once, in one frame: [↙⟲]
+#   ⇅<rows>     bounces when it lands        ·     waits a frame: at the top, or on the floor
 #                                                  after a ⇅, ↷ or ↶
 #                                            ↷  ↶  rolls a column to the right, to the left, on
 #                                                  the floor once it lands
@@ -99,8 +105,8 @@ _animation_halves() {
 # the steps of a frame that has more than one in parentheses: (<v). An r or an l is an eighth turn,
 # so a quarter turn is two in one frame: (rr). The start in frames, empty without @. The slow motion
 # in times, 0 without ~. The scale in thousandths, 1000 without ⤢. What it does once it lands, see
-# ANIMATION_LANDINGS, 0 for nothing. Anything else is skipped, and comes back last, so that a check
-# can name it.
+# ANIMATION_LANDINGS, 0 for nothing. 1 when it gets eyes and winks at scale 2, else 0. Anything else
+# is skipped, and comes back last, so that a check can name it.
 # One part at a time, see _animation_parse_effect, _animation_parse_landing, _animation_parse_joined
 # and _animation_parse_move: each takes what it reads off the text and notes it in the locals here.
 _animation_parse() {
@@ -111,6 +117,7 @@ _animation_parse() {
           fade=0 \
           scale=1000 \
           landings="" \
+          eyes=0 \
           skipped=""
 
     while [[ -n "${text}" ]]; do
@@ -121,12 +128,12 @@ _animation_parse() {
     done
 
     landings="${landings% }"
-    REPLY="${steps}|${start}|${slow}|${fade}|${scale}|${landings:-0}|${skipped}"
+    REPLY="${steps}|${start}|${slow}|${fade}|${scale}|${landings:-0}|${eyes}|${skipped}"
 }
 
 # A step of _animation_parse: the effect its text starts with, taken off the text and noted in its
-# start, slow, fade or scale. False when the text starts with something else. The icons are cut off
-# as text, not as characters: so it works in any locale.
+# start, slow, fade, scale or eyes. False when the text starts with something else. The icons are
+# cut off as text, not as characters: so it works in any locale.
 _animation_parse_effect() {
     local number
 
@@ -154,6 +161,10 @@ _animation_parse_effect() {
             text="${REPLY#* }"
             # No number: its own size.
             (( scale > 0 )) || scale=1000
+            ;;
+        "◉"*)
+            eyes=1
+            text="${text#◉}"
             ;;
         *)
             return 1
@@ -403,6 +414,7 @@ _animation_name_pieces() {
             ANIMATION_FADING[${#used}]=0
             ANIMATION_SCALES[${#used}]=1000
             ANIMATION_LANDINGS[${#used}]=0
+            ANIMATION_EYES[${#used}]=0
             ANIMATION_WHOLE[${#used}]=0
             used+="${name}"
         }
@@ -412,7 +424,8 @@ _animation_name_pieces() {
 # A step of animation_load: what each piece with a line does, see _animation_parse, at the number of
 # the piece: its moves in moves, its start in times.
 _animation_read_moves() {
-    local fade \
+    local eyes \
+          fade \
           index \
           landings \
           name \
@@ -429,13 +442,14 @@ _animation_read_moves() {
         piece="${used%%"${name}"*}"
         piece="${#piece}"
         _animation_parse "${lines[index]}"
-        IFS='|' read -r steps start slow fade scale landings _ <<< "${REPLY}"
+        IFS='|' read -r steps start slow fade scale landings eyes _ <<< "${REPLY}"
         moves[piece]="${steps}"
         times[piece]="${start}"
         ANIMATION_SLOWS[piece]="${slow}"
         ANIMATION_FADING[piece]="${fade}"
         ANIMATION_SCALES[piece]="${scale}"
         ANIMATION_LANDINGS[piece]="${landings}"
+        ANIMATION_EYES[piece]="${eyes}"
     done
 }
 

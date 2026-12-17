@@ -174,49 +174,51 @@ one failing command stops the run and every command gets a clean temp dir.
 ## Delegation: orchestrator and executor
 
 The `delegate` skill (`harness/skills/delegation/`) splits a coding task across
-two models. The Claude Code session (the orchestrator) writes the spec,
-validates the result and decides. A cheaper model, driven by a headless coding
-agent, edits and runs. The two never share a context window: the only channel
-is the spec going down and a report coming up.
+models or harnesses. The orchestrator session (Claude Code, Antigravity `agy`, or
+a terminal) writes the spec, validates the result and decides. One or more
+executors edit or analyze and return structured reports. The orchestrator and
+executors never share a context window: the only channel is the spec going down
+and a report coming up.
 
 ```mermaid
 sequenceDiagram
-    participant O as Orchestrator (Claude Code session)
+    participant O as Orchestrator (Claude Code / agy)
     participant D as delegate.sh
-    participant P as executor (pi, opencode, codex or claude)
-    participant G as model (GLM-5.3, Haiku, Sonnet, ...)
+    participant P as executor (pi, opencode, codex, claude or agy)
+    participant G as model (GLM-5.3, Haiku, Sonnet, Gemini, ...)
     O->>O: write spec: goal, files, constraints, acceptance
-    O->>D: delegate.sh - < spec.md
-    D->>D: resolve executor: --executor, else pi with credentials, else opencode
+    O->>D: delegate.sh [-x exec | --target ...] - < spec.md
+    D->>D: resolve executor(s): --target (parallel read-only / fallback) or --executor / auto
     D->>P: headless run with the executor contract and a session id
     loop until the task is done
         P->>G: messages and tool results
         G-->>P: tool calls (read, edit, bash)
     end
     P-->>D: final message ending with ## Report
-    D->>D: status from the event stream, usage, read-only check, watchdog
+    D->>D: single-pass JSON status/usage, read-only check, watchdog
     D-->>O: report: Executor, Model, Actual model, Usage, Session, Read-only check, Status, Result, Changes
     O->>O: git diff, run tests and linters, check acceptance
     alt findings
-        O->>D: delegate.sh --executor x --session id "findings"
+        O->>D: delegate.sh --via v --executor x --session id [--model m] [--read-only] "findings"
     else accepted
         O->>O: commit per project rules
     end
 ```
 
-One interface, four executors:
+One interface, five executors:
 
 | Executor | Headless run | Feedback round | Read-only | Contract |
 |---|---|---|---|---|
 | `pi` (default) | `pi -p --mode json --no-approve --session-id <id>` in a hermetic `PI_CODING_AGENT_DIR`, task on stdin | same id | `--tools read,grep,find,ls` | `--append-system-prompt <file>` |
 | `opencode` (auto fallback) | `opencode run --standalone --auto --session <id>` | same id | `--agent plan` | ahead of the task |
 | `codex` | `codex exec --json --output-last-message`; thread id from `thread.started` | `codex exec resume <thread> -c sandbox_mode=<mode>` | `-s read-only` | ahead of the task, on stdin |
-| `claude` | `claude -p --session-id <uuid> --permission-mode acceptEdits`, `CLAUDE_QUIET=true` | `claude -p --resume <uuid>` | `--tools Read,Grep,Glob` | `--append-system-prompt <text>` |
+| `claude` | `claude -p --session-id <uuid> --permission-mode acceptEdits --output-format json`, `CLAUDE_QUIET=true` | `claude -p --resume <uuid>` | `--tools Read,Grep,Glob` | `--append-system-prompt <text>` |
+| `agy` | `agy --output-format json --disable-slash-commands --mode auto -p <prompt>`, `AGY_QUIET=true` | `agy --resume <conversation_id>` | `--mode plan` | ahead of the task, on `-p` |
 
-Inside the Claude Code sandbox only `pi` runs: `opencode` needs a local
+Inside Claude Code's sandbox only `pi` runs directly: `opencode` needs a local
 port, `codex` nests its own Seatbelt profile and writes `~/.codex`, `claude`
-reads the AWS auth files. The other three run from an unsandboxed shell or
-through the tuios transport.
+reads AWS auth files, and `agy` needs Google auth and `~/.gemini/antigravity-cli`.
+The other four run from an unsandboxed shell or through the `tuios` transport.
 
 `--via tuios` swaps the headless subprocess for an interactive agent in a
 tuios pane: `tuios start-agent <executor> --name dlg-<id> --grants none`
@@ -321,14 +323,44 @@ pi's own session file keeps the conversation for a feedback round. pi runs each
 tool command in a process group of its own and stops it on SIGTERM, so a tool
 command can outlive the run only when pi itself has to be killed with SIGKILL.
 
+### ADR: multi-target fan-out and fallback via self-invocation
+
+Context. Cross-harness workflows (e.g. Claude Code invoking `agy` and `codex` for
+a second opinion, or failing over across models on quota/auth errors) need multiple
+targets from one command without racing two writers on the same working tree or
+compromising per-executor watchdog process groups.
+
+Decision. Repeatable `--target <executor[:model]>` (split on the first `:`) pairs
+with `--mode <auto|parallel|fallback>`. With `>1` targets, `auto` resolves to
+`parallel` under `--read-only` and `fallback` for edits; `--mode parallel` without
+`--read-only` exits `2` (directing parallel edits to `tuios fan` or separate git
+worktrees). Multi-target runs self-invoke `delegate.sh` per target so every child
+keeps its own `set -m` process group, watchdog, JSON collector, and failed-run
+directory; the parent manages signal teardown, combined read-only fingerprinting,
+and a summary table.
+
+Alternatives considered:
+
+| Option | Why not |
+|---|---|
+| Run multiple executors in-process in one shell | global run state and `set -m` watchdog traps collide across concurrent targets |
+| Auto-create git worktrees for parallel edits in `delegate.sh` | duplicates `tuios fan` and leaves orphan worktrees/branches to clean up |
+| Keep `delegate.sh` strictly single-target | forces manual shell orchestration for common read-only second opinions and provider fallback chains |
+
+Consequences. Parallel `--read-only` comparisons and ordered fallback chains share
+one CLI and report format, while single-target watchdog/signal guarantees stay
+unchanged. `pi`, `claude`, and `agy` each parse their JSON output in a single `jq`
+pass to capture session id, model, token usage, and structured errors even on exit 0.
+
 ### Code layout
 
 | File | Role |
 |---|---|
-| `harness/skills/delegation/SKILL.md` | the loop: spec, dispatch, validate, decide |
-| `harness/skills/delegation/executor-prompt.md` | contract appended to the executor's system prompt |
-| `harness/skills/delegation/scripts/delegate.sh` | executor resolution, direct and tuios transports, watchdog, read-only check, report, exit codes (0 ok, 1 failure, 2 usage, 3 blocked, 4 timeout, 129/130/143 after a signal) |
-| `tests/delegate.bats`, `tests/mocks/{pi,opencode,codex,claude,tuios}` | coverage with stubbed executors and tuios on a PATH that hides the real ones |
+| `harness/skills/delegation/SKILL.md` | concise harness-agnostic loop: spec, dispatch, validate, decide |
+| `harness/skills/delegation/references/{executors,queues}.md` | executor matrix, sandbox/tuios/safety details, queues and multi-target workflows |
+| `harness/skills/delegation/executor-prompt.md` | contract appended to the executor's system prompt or prefixed on task |
+| `harness/skills/delegation/scripts/delegate.sh` | executor resolution (`pi`, `opencode`, `codex`, `claude`, `agy`), multi-target parallel/fallback, direct and tuios transports, watchdog, read-only check, report, exit codes (0 ok, 1 failure, 2 usage, 3 blocked, 4 timeout, 129/130/143 after a signal) |
+| `tests/delegate.bats`, `tests/mocks/{pi,opencode,codex,claude,agy,tuios}` | coverage with stubbed executors and tuios on a PATH that hides the real ones |
 
 ## Logger: theme, colors, highlighting
 
@@ -459,6 +491,34 @@ Consequences. A slide goes a cell a frame, without gravity, and ends where the m
 place when they go down all its rows. The scene played byte for byte the same before the t used it:
 no piece that starts bigger moved up or down.
 
+### ADR: pinned installer header via VT100 DECSTBM with scrollback replay
+
+Context. After confirming `install.sh`, the user wants the settled logo + live `.` eyes fixed at the
+top while install logs scroll underneath, and full scrollable history of every log line once the
+installer exits or fails.
+
+Decision. `progress_pin_start` draws the settled banner once at the top of the screen and sets a
+VT100 `DECSTBM` scroll region (`ESC[top;bottom r`) below it; `progress_start`/`progress_stop`
+preserve `top`, and `_progress_draw_bar` updates the bottom progress bar and the 2 pinned eye cells
+in one atomic DEC 2026 write. While pinned, `progress_pin_start` points `LOG_TEE_FILE` (a generic
+mirror path in `logger.sh`, also honored by `install.sh`'s `run_cmd` when `[[ -t 1 ]]`) at a temp
+file in `${TMPDIR}`. On exit or signal, `progress_pin_stop` restores `LOG_TEE_FILE`, resets `ESC[r`,
+replays the banner and captured log into native terminal scrollback, and removes the temp file. Warp
+(`TERM_PROGRAM=WarpTerminal`), short terminals, and non-TTYs auto-skip pinning.
+
+Alternatives considered:
+
+| Option | Why not |
+|---|---|
+| Per-terminal split-pane adapters (`tmux`, `wezterm`, `kitty`, `rex`, Ghostty AppleScript) | fragmented behavior: Rex lacks a pane-split CLI/AppleScript payload, WezTerm scrambles text on pane teardown, and Ghostty requires AppleScript automation |
+| `DECSTBM` without temp-log capture | VT100 terminals discard lines scrolling off `top > 1`, so older install output and failure details are lost from scrollback |
+| Redirecting FD 2 through `>(tee ...)` | breaks `[[ -t 2 ]]` and `stty size <&2`, and pollutes the captured log with progress-bar cursor sequences |
+
+Consequences. One uniform VT100 mechanism works identically across Ghostty, Rex, WezTerm, Kitty,
+Alacritty, and macOS Terminal.app with zero external dependencies and no files left on disk after
+exit. During the run only the visible scroll region is shown; full native scrollbar history appears
+automatically upon completion or interruption.
+
 ### Code layout
 
 The modules hold only functions, as `install.sh` does: the constants and the state of each one
@@ -473,7 +533,7 @@ each piece in the air, none for each run, so a frame costs as much as before the
 | `scripts/animation/scene.sh` | `animation_load` (read art and scene, name the pieces, cut the runs, schedule), `_animation_parse` (effects, landings, moves) |
 | `scripts/animation/sprite.sh` | `_animation_sprite` (squares, bounds, grid, cells): a piece turned, half a row lower, scaled; `_animation_scaled` for a frame |
 | `scripts/animation/timeline.sh` | `_animation_path` (back-track, moves, drop), `_animation_land` (bounces and rolls), `animation_fall`, `animation_bounce`, `_animation_scale`, `_animation_pace` |
-| `scripts/animation/render.sh` | `animation_frame` (what rests, the pieces in the air), `animation_canvas_height`, `animation_set_fades`, `_animation_draw`, `_animation_dim` |
-| `scripts/animation/clock.sh` | `animation_play` (the pieces, then two flickers), `animation_wait` |
+| `scripts/animation/render.sh` | `animation_frame` (what rests, the pieces in the air, `final`/`wink` eyes), `animation_canvas_height`, `animation_set_fades`, `animation_eye_glyph`, `animation_eye_paint`, `animation_pointer_push`, `animation_pointer_pop`, `_animation_draw`, `_animation_dim` |
+| `scripts/animation/clock.sh` | `animation_play` (the pieces, two flickers, slide to top, Beat 1 eye expressions), `animation_wait` |
 | `assets/logo-animation.txt` | the logo's scene: the map, then a line of icons per piece |
 | `tests/animation.bats`, `tests/progress.bats` | the framework, and the banner and the progress line that use it |

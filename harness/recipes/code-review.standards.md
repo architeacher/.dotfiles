@@ -1,7 +1,7 @@
 # Code Review Standards
 
 Every check that `code-reviewer` applies. Each `##` section is one Focus key of
-`${CLAUDE_CONFIG_DIR:-$HOME/.config/claude}/agents/code-reviewer.md`.
+`${HARNESS_DIR:-$HOME/.dotfiles/harness}/agents/src/code-reviewer/body.md`.
 
 A standard documented in the repository under review overrides this file. When the repository endorses something
 listed here, suppress the finding. Skip purely stylistic issues (formatting, whitespace, import order) and anything

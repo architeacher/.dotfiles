@@ -21,6 +21,7 @@ A BBBD EEEG  HH  J  L NN PPPP SSSS
 #         frame: [↙⟲] slides and turns           ⇅½      bounces half a row when it lands
 #   ·     wait a frame, at the top, or on the    ↷  ↶    rolls a column to the right, to the left
 #         floor after a ⇅, ↷ or ↶                        on the floor once it lands
+#                                                ◉       eyes and a wink once settled (at 2x)
 #
 # A piece starts where its moves lead back to, so after the last one it is upright above its
 # place. Then it falls, faster and faster, and once it lands it bounces, rolls and waits as its ⇅,
@@ -50,8 +51,8 @@ A BBBD EEEG  HH  J  L NN PPPP SSSS
 
 # .: A falls straight down and starts twice as big. It bounces like a ball, lower each time, and
 # rolls a column to the right each time it lands, ↷. After its last bounce it rolls back home, a
-# column every other frame: ↶ and a wait on the floor, ·.
-A  @0.00  ⤢2  ↷ ⇅2 ↷ ⇅1 ↷ ⇅½ ↶ ·3 ↶ ·2 ↶
+# column every other frame: ↶ and a wait on the floor, ·. Once settled at 2x it gets eyes and winks.
+A  @0.00  ⤢2  ◉  ↷ ⇅2 ↷ ⇅1 ↷ ⇅½ ↶ ·3 ↶ ·2 ↶
 
 # d: it comes as the . rolls home, through the columns of B: B lands as A rests. C, its upper part,
 # falls straight down.

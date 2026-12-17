@@ -436,3 +436,15 @@ SCRIPT
     run log_notice "one ${LOG_CODE}marker"
     [ "${output}" == "$(colored "128;128;0" "NOTICE" "138;255;14" "110;106;134" "one marker")" ]
 }
+
+@test "log: mirrors formatted lines to LOG_TEE_FILE when set" {
+    local mirror="${BATS_TEST_TMPDIR}/mirror.log"
+
+    LOG_TEE_FILE="${mirror}"
+    log_info "first line" 2> /dev/null
+    log_error "second line" 2> /dev/null
+    LOG_TEE_FILE=""
+    log_info "after unset" 2> /dev/null
+
+    [ "$(< "${mirror}")" == "==>  [INFO]: first line${LOG_NEWLINE}==>  [ERROR]: second line" ]
+}

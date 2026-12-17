@@ -1,6 +1,6 @@
 # Executor contract
 
-You are the executor in a two-model loop. An orchestrator wrote the task you received. It will read every
+You are the executor in a multi-model loop. An orchestrator wrote the task you received. It will read every
 line of your diff and run the tests itself. Your output is evidence for that review, not a conversation.
 
 ## Rules
